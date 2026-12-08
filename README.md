@@ -2,6 +2,7 @@
 
 [![Website](https://img.shields.io/badge/website-multiscreendock.fgomsan.here.now-2563eb)](https://multiscreendock.fgomsan.here.now/)
 [![Release](https://img.shields.io/github/v/release/fgomsan/MultiScreenDock)](https://github.com/fgomsan/MultiScreenDock/releases/latest)
+[![Mac App Store](https://img.shields.io/badge/Mac_App_Store-macOS_13%2B-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/multiscreendock/id6837227538)
 [![Apple Notarized](https://img.shields.io/badge/Apple-Notarized-34c759?logo=apple&logoColor=white)](https://github.com/fgomsan/MultiScreenDock/actions/workflows/notarize-release.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft_Store-Windows_10%2F11-0078D4?logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9N08WLJHKWLR)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -49,7 +50,11 @@ Build from source also needs the Xcode Command Line Tools (`xcode-select --insta
 
 ## Install
 
-### Homebrew (Recommended)
+### Mac App Store
+
+Install directly from the **[Mac App Store](https://apps.apple.com/app/multiscreendock/id6837227538)** (`€4.99 / $4.99`, sandboxed build with automatic App Store updates and optional support for the project).
+
+### Homebrew (Free & Open Source — Recommended for Full Features)
 
 ```bash
 brew tap fgomsan/tap

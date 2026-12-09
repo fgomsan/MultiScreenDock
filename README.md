@@ -157,13 +157,17 @@ brew uninstall --cask --zap multiscreendock
 
 ## Limitations
 
-- This is a separate panel, not Apple's Dock process. There is no multi-bounce launch animation, no notification badge count, no inline Safari/App Store download progress bar, and no web URL tiles (`url-tile`). Regular and small Dock spacers (`spacer-tile` and `small-spacer-tile`) are supported starting in `v1.6.0`.
+- This is a separate panel, not Apple's Dock process. There is no multi-bounce launch animation, no notification badge count yet (planned for `v1.8.0` in the Direct/Homebrew build via optional Accessibility — see [#10](https://github.com/fgomsan/MultiScreenDock/issues/10)), no inline Safari/App Store download progress bar, and no web URL tiles (`url-tile`). Regular and small Dock spacers (`spacer-tile` and `small-spacer-tile`) are supported starting in `v1.6.0`.
 - Dropping files on a folder **moves** them on the same volume (`FileManager.moveItem`) and **copies** them when Option-dragging or dropping across volumes (`FileManager.copyItem`). If a destination name collision or permission error occurs, the source file stays intact and an alert reports which items failed.
 - **Upper** / **Lower** in the displays menu and the stacked-display/side-by-side crossing dwell derive from actual display adjacency (`hasAdjacentMonitor`).
 - By default, **Allow on full-screen apps** is off and MultiScreenDock automatically suppresses the Dock on any monitor currently showing a fullscreen window. If enabled, it adds `fullScreenAuxiliary` at Dock window level (some exclusive full-screen games may still cover the bar).
 - "Sync" follows the Dock plist and `NSWorkspace` notifications. It is not a private Dock API. A plist change is picked up on the next 0.8 second timer tick, or immediately (clearing cached icons) from **Sync Dock Icons Now**.
 - While the pointer is moving, auto-hide evaluates at most about 60 times a second. A timer also fires every 0.8 seconds: it reloads icons when the Dock plist or the native Dock's bottom inset changed, and otherwise re-checks the pointer in auto-hide mode.
 - Interface strings are included for 8 languages (English, Spanish, French, German, Portuguese, Italian, Japanese, and Simplified Chinese). Other system locales fall back to English unless overridden in the **Language** submenu.
+
+## Roadmap
+
+- **`v1.8.0` — Notification badges on secondary Docks ([#10](https://github.com/fgomsan/MultiScreenDock/issues/10)):** Mirror red unread badge counts from Apple's native Dock (`com.apple.dock` `AXStatusLabel`) onto secondary Docks in the **Direct / Homebrew** edition when optional Accessibility permission is enabled (public Accessibility APIs only; not available in the sandboxed Mac App Store edition).
 
 ## FAQ
 
@@ -213,7 +217,7 @@ O descarga [`MultiScreenDock-v1.7.0-macOS.zip`](https://github.com/fgomsan/Multi
 
 **Desinstalar.** Desactiva **Abrir automáticamente al iniciar sesión** en el menú (si estaba activo), sal de la app y borra `MultiScreenDock.app`. Los ajustes están en `~/Library/Preferences/io.github.fgomsan.MultiScreenDock.plist`.
 
-Soporta los bordes inferior, izquierdo y derecho, aumento continuo en onda cosenoidal a 120 Hz con bloqueo focal bajo el puntero, apariencia en Cristal claro y oscuro, pilas de carpetas desplegables y selector de idioma en vivo (8 idiomas) en el menú; no reproduce globos numéricos de notificación ni barras de progreso de descarga.
+Soporta los bordes inferior, izquierdo y derecho (incluso de forma independiente por pantalla desde `v1.7.0`), aumento continuo en onda cosenoidal a 120 Hz con bloqueo focal bajo el puntero, apariencia en Cristal claro y oscuro, pilas de carpetas desplegables y selector de idioma en vivo (8 idiomas) en el menú; los globos numéricos de notificación están en el roadmap de `v1.8.0` para la edición Directa/Homebrew ([#10](https://github.com/fgomsan/MultiScreenDock/issues/10)), y no reproduce barras de progreso de descarga.
 
 ## Support
 

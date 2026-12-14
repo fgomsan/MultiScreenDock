@@ -67,8 +67,13 @@ enum DockPersistentOtherEntry: Equatable {
 }
 
 struct DockBadgeSnapshot: Equatable {
+    struct AppNameBadgeEntry: Equatable {
+        let normalizedPath: String
+        let badge: String
+    }
+
     let byNormalizedPath: [String: String]
-    let byUniqueAppName: [String: String]
+    let byUniqueAppName: [String: AppNameBadgeEntry]
     let byUniqueLowercaseTitle: [String: String]
 
     static let empty = DockBadgeSnapshot(
@@ -122,7 +127,7 @@ enum DockBadgeMatcher {
         var allPathsSeen = Set<String>()
         var allAppNameCounts: [String: Int] = [:]
         var allTitleCounts: [String: Int] = [:]
-        var appNameBadges: [String: String] = [:]
+        var appNameBadges: [String: DockBadgeSnapshot.AppNameBadgeEntry] = [:]
         var urlLessTitleBadges: [String: String] = [:]
 
         // First pass: count all identities (including unbadged Dock items) so duplicate copies are never conflated.
@@ -130,9 +135,13 @@ enum DockBadgeMatcher {
             if let url = entry.url {
                 let norm = AppInstanceMatcher.normalizedPath(url)
                 if allPathsSeen.insert(norm).inserted {
-                    let appName = url.lastPathComponent
+                    let appName = URL(fileURLWithPath: norm).lastPathComponent
                     if !appName.isEmpty {
                         allAppNameCounts[appName, default: 0] += 1
+                    }
+                    let rawName = url.lastPathComponent
+                    if !rawName.isEmpty && rawName != appName {
+                        allAppNameCounts[rawName, default: 0] += 1
                     }
                 }
             }
@@ -148,9 +157,13 @@ enum DockBadgeMatcher {
             if let url = entry.url {
                 let norm = AppInstanceMatcher.normalizedPath(url)
                 byPath[norm] = badge
-                let appName = url.lastPathComponent
-                if !appName.isEmpty {
-                    appNameBadges[appName] = badge
+                let normName = URL(fileURLWithPath: norm).lastPathComponent
+                if !normName.isEmpty {
+                    appNameBadges[normName] = .init(normalizedPath: norm, badge: badge)
+                }
+                let rawName = url.lastPathComponent
+                if !rawName.isEmpty && rawName != normName {
+                    appNameBadges[rawName] = .init(normalizedPath: norm, badge: badge)
                 }
             } else if let rawTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !rawTitle.isEmpty {
@@ -182,14 +195,15 @@ enum DockBadgeMatcher {
             }
             let appName = url.lastPathComponent
             if !appName.isEmpty, let byName = snapshot.byUniqueAppName[appName] {
-                // Only fall back to filename when path aliases (e.g. Cryptex /System/Volumes/Preboot or AppTranslocation)
-                // or when no conflicting exact path exists in the snapshot for that app name.
-                let hasDistinctExactSameName = snapshot.byNormalizedPath.keys.contains {
-                    URL(fileURLWithPath: $0).lastPathComponent == appName && $0 != norm
-                }
-                let isAliasPath = norm.hasPrefix("/System/") || norm.contains("/AppTranslocation/")
-                if !hasDistinctExactSameName || isAliasPath {
-                    return byName
+                // Only fall back to filename when either side is a macOS System/Cryptex firmlink or Gatekeeper
+                // AppTranslocation path (matching AppInstanceMatcher.preferredIndex).
+                let isSystemOrTranslocatedAlias =
+                    norm.hasPrefix("/System/")
+                    || byName.normalizedPath.hasPrefix("/System/")
+                    || norm.contains("/AppTranslocation/")
+                    || byName.normalizedPath.contains("/AppTranslocation/")
+                if isSystemOrTranslocatedAlias {
+                    return byName.badge
                 }
             }
             let titleKey = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -203,7 +217,7 @@ enum DockBadgeMatcher {
             if let exact = snapshot.byNormalizedPath[finderNorm] {
                 return exact
             }
-            return snapshot.byUniqueAppName["Finder.app"]
+            return snapshot.byUniqueAppName["Finder.app"]?.badge
 
         case .directoryOrFile, .separator, .spacer, .trash:
             return nil

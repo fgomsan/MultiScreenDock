@@ -1875,6 +1875,22 @@ func testV180MenuBarPersistenceAndNotificationBadges() {
            "Exact path copy of Xcode must match its badge")
     expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.dt.Xcode", url: xcodeAlt), label: "Xcode", in: snapshot) == nil,
            "Distinct non-system copy of Xcode even with identical label 'Xcode' must NOT inherit badge from /Applications/Xcode.app")
+    // Explicit symlinked app test (reproduces CI runners where /Applications/Xcode.app -> /Applications/Xcode_16.4.app)
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("msd-symlink-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let realTarget = tmpDir.appendingPathComponent("MyIDE_16.app")
+    let symlinkApp = tmpDir.appendingPathComponent("MyIDE.app")
+    let distinctCopy = tmpDir.appendingPathComponent("Other/MyIDE.app")
+    try? FileManager.default.createDirectory(at: realTarget, withIntermediateDirectories: true)
+    try? FileManager.default.createSymbolicLink(at: symlinkApp, withDestinationURL: realTarget)
+    let symlinkSnap = DockBadgeMatcher.buildSnapshot(from: [
+        .init(url: symlinkApp, title: "MyIDE", rawBadge: "4")
+    ])
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.test.ide", url: symlinkApp), label: "MyIDE", in: symlinkSnap) == "4",
+           "Symlinked app must still match its own badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.test.ide", url: distinctCopy), label: "MyIDE", in: symlinkSnap) == nil,
+           "Distinct copy sharing a symlinked app's filename must NOT inherit its badge")
     expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.Safari", url: safariCryptex), label: "Safari", in: snapshot) == "1",
            "System Cryptex alias path for Safari must match Safari.app badge")
     expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.MobileSMS", url: messagesURL), label: "Messages", in: snapshot) == "12",

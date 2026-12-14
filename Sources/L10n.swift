@@ -1572,4 +1572,45 @@ enum L10n {
             zh: "更多…"
         )
     }
+
+    // MARK: - Menu Bar Icon Persistence & Notification Badges (v1.8.0)
+
+    static var showMenuBarIcon: String {
+        tr(
+            en: "Show Icon in Menu Bar",
+            es: "Mostrar icono en la barra de menús",
+            fr: "Afficher l’icône dans la barre des menus",
+            de: "Symbol in der Menüleiste anzeigen",
+            pt: "Mostrar ícone na barra de menus",
+            it: "Mostra icona nella barra dei menu",
+            ja: "メニューバーにアイコンを表示",
+            zh: "在菜单栏中显示图标"
+        )
+    }
+
+    static var showNotificationBadges: String {
+        tr(
+            en: "Show Notification Badges (Accessibility)",
+            es: "Mostrar badges de notificación (Accesibilidad)",
+            fr: "Afficher les badges de notification (Accessibilité)",
+            de: "Mitteilungs-Badges anzeigen (Bedienungshilfen)",
+            pt: "Mostrar badges de notificação (Acessibilidade)",
+            it: "Mostra badge di notifica (Accessibilità)",
+            ja: "通知バッジを表示（アクセシビリティ）",
+            zh: "显示通知角标（辅助功能）"
+        )
+    }
+
+    static func notificationBadgeAccessibilityValue(_ badge: String) -> String {
+        tr(
+            en: "\(badge) notifications",
+            es: "\(badge) notificaciones",
+            fr: "\(badge) notifications",
+            de: "\(badge) Mitteilungen",
+            pt: "\(badge) notificações",
+            it: "\(badge) notifiche",
+            ja: "\(badge) 件の通知",
+            zh: "\(badge) 条通知"
+        )
+    }
 }

@@ -5,6 +5,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem!
     private let statusMenu = NSMenu()
+    private var statusItemVisibilityObservation: NSKeyValueObservation?
+    private var isSyncingStatusItemVisibility = false
+    private var statusItemVisibilityGeneration: UInt64 = 0
 
     private static let showPreferencesNotification = NSNotification.Name("io.github.fgomsan.MultiScreenDock.showPreferences")
 
@@ -88,7 +91,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupStatusItem() {
+        let initialVisible = DockSettings.shared.reconcileInitialMenuBarIconVisibility()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = DockSettings.statusItemAutosaveName
+        statusItem.behavior = .removalAllowed
         if let button = statusItem.button {
             if let img = NSImage(systemSymbolName: "dock.rectangle", accessibilityDescription: "MultiScreenDock") {
                 img.isTemplate = true
@@ -102,6 +108,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatusItemIndicator()
         statusMenu.delegate = self
         statusItem.menu = statusMenu
+
+        DockSettings.shared.onMenuBarIconVisibilityChange = { [weak self] visible in
+            self?.applyStatusItemVisibility(visible)
+        }
+        applyStatusItemVisibility(initialVisible)
+
+        statusItemVisibilityObservation = statusItem.observe(\.isVisible, options: [.new]) { [weak self] _, _ in
+            guard let self = self, !self.isSyncingStatusItemVisibility else { return }
+            let capturedGeneration = self.statusItemVisibilityGeneration
+            DispatchQueue.main.async {
+                guard self.statusItemVisibilityGeneration == capturedGeneration,
+                      !self.isSyncingStatusItemVisibility,
+                      let item = self.statusItem else { return }
+                DockSettings.shared.syncMenuBarIconVisibilityFromSystem(item.isVisible)
+                PreferencesWindowController.shared.refreshIfVisible()
+            }
+        }
+    }
+
+    private func applyStatusItemVisibility(_ visible: Bool) {
+        guard let item = statusItem else { return }
+        statusItemVisibilityGeneration &+= 1
+        isSyncingStatusItemVisibility = true
+        defer { isSyncingStatusItemVisibility = false }
+        if item.isVisible != visible {
+            item.isVisible = visible
+        }
     }
 
     private func refreshStatusItemIndicator() {
@@ -303,6 +336,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         unpinnedItem.state = settings.showRunningUnpinned ? .on : .off
         menu.addItem(unpinnedItem)
 
+        if !DockSettings.effectiveIsSandboxed && !DockSettings.effectiveIsAppStoreBuild {
+            let badgesItem = NSMenuItem(
+                title: L10n.showNotificationBadges,
+                action: #selector(toggleShowNotificationBadges),
+                keyEquivalent: ""
+            )
+            badgesItem.target = self
+            badgesItem.state = (settings.showNotificationBadges && LiveAppMenuIntrospector.isAccessibilityTrusted) ? .on : .off
+            menu.addItem(badgesItem)
+        }
+
         menu.addItem(.separator())
 
         // Icon Size Submenu
@@ -492,6 +536,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reloadItem.target = self
         menu.addItem(reloadItem)
 
+        let showMenuBarIconItem = NSMenuItem(
+            title: L10n.showMenuBarIcon,
+            action: #selector(toggleShowMenuBarIcon),
+            keyEquivalent: ""
+        )
+        showMenuBarIconItem.target = self
+        showMenuBarIconItem.state = settings.showMenuBarIcon ? .on : .off
+        menu.addItem(showMenuBarIconItem)
+
         let loginStatus = settings.launchAtLogin
         let loginTitle = settings.launchAtLoginRequiresApproval
             ? "\(L10n.launchAtLogin)\(L10n.loginItemRequiresApprovalBadge)"
@@ -609,6 +662,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DockSettings.shared.showRunningUnpinned.toggle()
     }
 
+    @objc private func toggleShowNotificationBadges() {
+        let currentlyActive = DockSettings.shared.showNotificationBadges && LiveAppMenuIntrospector.isAccessibilityTrusted
+        if currentlyActive {
+            DockSettings.shared.showNotificationBadges = false
+            DockBadgeReader.shared.clear()
+        } else {
+            DockSettings.shared.showNotificationBadges = true
+            if !LiveAppMenuIntrospector.isAccessibilityTrusted {
+                LiveAppMenuIntrospector.promptForAccessibilityTrust()
+            } else {
+                DockBadgeReader.shared.refreshIfNeeded(force: true)
+            }
+        }
+    }
+
+    @objc private func toggleShowMenuBarIcon() {
+        DockSettings.shared.showMenuBarIcon.toggle()
+    }
+
     @objc private func selectIconSize(_ sender: NSMenuItem) {
         if let val = sender.representedObject as? CGFloat {
             DockSettings.shared.iconSize = val
@@ -660,6 +732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func reloadNow() {
         DockModelReader.shared.reloadPlistCache(clearIcons: true)
+        DockBadgeReader.shared.refreshIfNeeded(force: true)
         MultiScreenController.shared.refreshAll(forceLayout: true)
     }
 

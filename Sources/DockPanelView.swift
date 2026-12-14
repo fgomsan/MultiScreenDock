@@ -272,6 +272,54 @@ final class HoverBubbleController {
     }
 }
 
+// MARK: - Notification Badge Geometry Math
+
+enum DockBadgeLayoutMath {
+    struct BadgeLayout: Equatable {
+        let frame: NSRect
+        let fontSize: CGFloat
+        let cornerRadius: CGFloat
+    }
+
+    /// Computes a crisp top-right macOS-style notification badge pill anchored to `iconFrame`,
+    /// scaling smoothly across idle icon sizes (20–64 pt) and 120 Hz cosine hover magnification.
+    static func badgeLayout(forIconFrame iconFrame: NSRect, badgeText: String) -> BadgeLayout {
+        let iconSide = max(16.0, min(iconFrame.width, iconFrame.height))
+        let badgeH = round(min(max(iconSide * 0.36, 14.0), 26.0))
+        var fontSize = round(badgeH * 0.62 * 2.0) / 2.0
+
+        let badgeW: CGFloat
+        if badgeText.count <= 1 {
+            badgeW = badgeH
+        } else {
+            let maxW = max(badgeH, round(iconSide * 0.92))
+            let padX = round(badgeH * 0.24)
+            var measured = ceil((badgeText as NSString).size(withAttributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
+            ]).width)
+            // Shrink font gently if needed so abbreviated labels like "99k+" always fit without clipping even at 20-28 pt icon sizes
+            while measured + padX * 2.0 > maxW && fontSize > 7.0 {
+                fontSize -= 0.5
+                measured = ceil((badgeText as NSString).size(withAttributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
+                ]).width)
+            }
+            badgeW = min(max(badgeH, measured + padX * 2.0), maxW)
+        }
+
+        let inset = round(iconSide * 0.02)
+        let rightX = iconFrame.maxX - inset
+        let topY = iconFrame.maxY - inset
+        let frame = NSRect(
+            x: round(rightX - badgeW),
+            y: round(topY - badgeH),
+            width: badgeW,
+            height: badgeH
+        )
+        return BadgeLayout(frame: frame, fontSize: fontSize, cornerRadius: badgeH / 2.0)
+    }
+}
+
 // MARK: - Individual Dock Tile View
 
 final class DockTileView: NSView {
@@ -280,6 +328,12 @@ final class DockTileView: NSView {
     private let tilePadX: CGFloat
     private let imageView = NSImageView()
     private let dotLayer = CALayer()
+    private let badgeLayer = CALayer()
+    private let badgeTextLayer = CATextLayer()
+    private var lastBadgeText: String?
+    private var lastBadgeFontSize: CGFloat = 0
+    private var lastBadgeScale: CGFloat = 0
+    private var lastBadgeTextHeight: CGFloat = 0
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
 
@@ -311,6 +365,10 @@ final class DockTileView: NSView {
         updateRunningDot()
         layer?.addSublayer(dotLayer)
 
+        configureBadgeLayers()
+        layer?.addSublayer(badgeLayer)
+        updateBadge(forIconFrame: imageView.frame)
+
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         updateAccessibilityAttributes()
@@ -330,20 +388,98 @@ final class DockTileView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Updates running/frontmost state or Trash icon in-place without tearing down animations or hover tracking.
+    /// Updates running/frontmost state, notification badge, or Trash icon in-place without tearing down animations or hover tracking.
     func update(item newItem: DockItem) {
         let oldKind = self.item.kind
+        let oldBadge = self.item.badgeLabel
         self.item = newItem
         if oldKind != newItem.kind {
             imageView.image = newItem.icon
         }
         updateRunningDot()
+        if oldBadge != newItem.badgeLabel {
+            updateBadge(forIconFrame: imageView.frame)
+        }
         updateAccessibilityAttributes()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        badgeLayer.contentsScale = scale
+        badgeTextLayer.contentsScale = scale
+    }
+
+    private func configureBadgeLayers() {
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        badgeLayer.backgroundColor = NSColor(srgbRed: 1.0, green: 0.231, blue: 0.188, alpha: 1.0).cgColor
+        badgeLayer.borderWidth = 0.5
+        badgeLayer.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        badgeLayer.shadowColor = NSColor.black.cgColor
+        badgeLayer.shadowOpacity = 0.34
+        badgeLayer.shadowRadius = 2.0
+        badgeLayer.shadowOffset = CGSize(width: 0, height: -1.0)
+        badgeLayer.contentsScale = scale
+        badgeLayer.zPosition = 5
+        badgeLayer.isHidden = true
+
+        badgeTextLayer.alignmentMode = .center
+        badgeTextLayer.truncationMode = .end
+        badgeTextLayer.isWrapped = false
+        badgeTextLayer.contentsScale = scale
+        badgeLayer.addSublayer(badgeTextLayer)
+    }
+
+    private func updateBadge(forIconFrame iconFrame: NSRect) {
+        guard let badge = item.badgeLabel, !badge.isEmpty else {
+            badgeLayer.isHidden = true
+            lastBadgeText = nil
+            return
+        }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let layout = DockBadgeLayoutMath.badgeLayout(forIconFrame: iconFrame, badgeText: badge)
+
+        badgeLayer.isHidden = false
+        if lastBadgeText != badge || abs(lastBadgeFontSize - layout.fontSize) > 0.05 || abs(lastBadgeScale - scale) > 0.05 {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: layout.fontSize, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.white
+            ]
+            let attrStr = NSAttributedString(string: badge, attributes: attrs)
+            let textSize = attrStr.size()
+            badgeLayer.contentsScale = scale
+            badgeTextLayer.contentsScale = scale
+            badgeTextLayer.string = attrStr
+            lastBadgeText = badge
+            lastBadgeFontSize = layout.fontSize
+            lastBadgeScale = scale
+            lastBadgeTextHeight = ceil(textSize.height)
+        }
+
+        if badgeLayer.frame != layout.frame {
+            badgeLayer.frame = layout.frame
+        }
+        if badgeLayer.cornerRadius != layout.cornerRadius {
+            badgeLayer.cornerRadius = layout.cornerRadius
+        }
+        let textY = round((layout.frame.height - lastBadgeTextHeight) / 2.0)
+        let textFrame = CGRect(x: 0, y: textY, width: layout.frame.width, height: lastBadgeTextHeight)
+        if badgeTextLayer.frame != textFrame {
+            badgeTextLayer.frame = textFrame
+        }
     }
 
     private func updateAccessibilityAttributes() {
         setAccessibilityLabel(item.label)
-        setAccessibilityValue(item.isRunning ? L10n.runningAccessibilityState : nil)
+        var parts: [String] = []
+        if item.isRunning {
+            parts.append(L10n.runningAccessibilityState)
+        }
+        if let badge = item.badgeLabel, !badge.isEmpty {
+            parts.append(L10n.notificationBadgeAccessibilityValue(badge))
+        }
+        setAccessibilityValue(parts.isEmpty ? nil : parts.joined(separator: ", "))
     }
 
     override func accessibilityPerformPress() -> Bool {
@@ -485,6 +621,11 @@ final class DockTileView: NSView {
             imageView.frame = targetIconFrame
         }
         dotLayer.position = dotPos
+        if item.badgeLabel != nil {
+            updateBadge(forIconFrame: targetIconFrame)
+        } else if !badgeLayer.isHidden {
+            badgeLayer.isHidden = true
+        }
         CATransaction.commit()
     }
 
@@ -500,6 +641,9 @@ final class DockTileView: NSView {
         bounce.autoreverses = true
         bounce.timingFunction = CAMediaTimingFunction(name: .easeOut)
         layer.add(bounce, forKey: "clickBounce")
+        if !badgeLayer.isHidden {
+            badgeLayer.add(bounce, forKey: "clickBounce")
+        }
     }
 
     override func mouseDown(with event: NSEvent) {

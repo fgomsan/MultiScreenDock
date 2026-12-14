@@ -1230,6 +1230,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var hoverMagCheckbox: NSButton!
     private var unpinnedCheckbox: NSButton!
     private var fullScreenCheckbox: NSButton!
+    private var notificationBadgesCheckbox: NSButton?
 
     private var displaysCardView: DynamicCardView!
     private var displaysHeaderLabel: NSTextField!
@@ -1245,6 +1246,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var avoidOverlapCheckbox: NSButton!
     private var nativeAutohideCheckbox: NSButton!
     private var launchAtLoginCheckbox: NSButton!
+    private var showMenuBarIconCheckbox: NSButton!
     private var languagePopup: NSPopUpButton!
 
     private var isAdjustingIconSlider = false
@@ -1367,7 +1369,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         cursorY += visH + 12
 
         // 2. Position, Size & Appearance Card
-        let layoutH: CGFloat = 232
+        let layoutH: CGFloat = showReserveOption ? 255 : 232
         let (layoutCard, layoutHeader) = makeCardContainer(
             frame: NSRect(x: 18, y: cursorY, width: cardW, height: layoutH),
             title: L10n.prefSectionLayoutAndTheme
@@ -1417,6 +1419,13 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         fullScreenCheckbox.frame = NSRect(x: 16, y: 204, width: cardW - 32, height: 20)
         layoutCard.addSubview(fullScreenCheckbox)
 
+        if showReserveOption {
+            let badgesCb = NSButton(checkboxWithTitle: L10n.showNotificationBadges, target: self, action: #selector(onNotificationBadgesToggled(_:)))
+            badgesCb.frame = NSRect(x: 16, y: 227, width: cardW - 32, height: 20)
+            layoutCard.addSubview(badgesCb)
+            notificationBadgesCheckbox = badgesCb
+        }
+
         rootContent.addSubview(layoutCard)
         cursorY += layoutH + 12
 
@@ -1435,7 +1444,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
         // 4. Native macOS Dock & System Integration Card
         let showAuthorizeBtn = DockSettings.effectiveIsSandboxed
-        let nativeH: CGFloat = showAuthorizeBtn ? 232 : 196
+        let nativeH: CGFloat = showAuthorizeBtn ? 255 : 219
         let (natCard, natHeader) = makeCardContainer(
             frame: NSRect(x: 18, y: cursorY, width: cardW, height: nativeH),
             title: L10n.prefSectionNativeIntegration
@@ -1459,12 +1468,16 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         launchAtLoginCheckbox.frame = NSRect(x: 16, y: 105, width: cardW - 32, height: 20)
         natCard.addSubview(launchAtLoginCheckbox)
 
+        showMenuBarIconCheckbox = NSButton(checkboxWithTitle: L10n.showMenuBarIcon, target: self, action: #selector(onShowMenuBarIconToggled(_:)))
+        showMenuBarIconCheckbox.frame = NSRect(x: 16, y: 128, width: cardW - 32, height: 20)
+        natCard.addSubview(showMenuBarIconCheckbox)
+
         languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         languagePopup.target = self
         languagePopup.action = #selector(onLanguageChanged(_:))
-        langRowLabel = addLabeledPopupRow(to: natCard, y: 129, labelText: L10n.languageMenu, popup: languagePopup)
+        langRowLabel = addLabeledPopupRow(to: natCard, y: 152, labelText: L10n.languageMenu, popup: languagePopup)
 
-        var btnY: CGFloat = 160
+        var btnY: CGFloat = 183
         if showAuthorizeBtn {
             let authBtn = NSButton(title: L10n.authorizeNativeDockSync, target: self, action: #selector(onAuthorizeDockClicked))
             authBtn.bezelStyle = .rounded
@@ -1631,6 +1644,11 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         fullScreenCheckbox.title = L10n.keepOverFullScreen
         fullScreenCheckbox.state = s.showOverFullScreen ? .on : .off
 
+        if let badgesCb = notificationBadgesCheckbox {
+            badgesCb.title = L10n.showNotificationBadges
+            badgesCb.state = (s.showNotificationBadges && LiveAppMenuIntrospector.isAccessibilityTrusted) ? .on : .off
+        }
+
         // Displays list (deterministic top-down frame layout with per-display Dock position selector)
         displaysContainerView.subviews.forEach { $0.removeFromSuperview() }
         let screens = NSScreen.screens
@@ -1713,6 +1731,9 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
         launchAtLoginCheckbox.title = L10n.launchAtLogin
         launchAtLoginCheckbox.state = s.launchAtLogin ? .on : .off
+
+        showMenuBarIconCheckbox.title = L10n.showMenuBarIcon
+        showMenuBarIconCheckbox.state = s.showMenuBarIcon ? .on : .off
 
         // Language
         languagePopup.removeAllItems()
@@ -1816,6 +1837,21 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         DockSettings.shared.showOverFullScreen = (sender.state == .on)
     }
 
+    @objc private func onNotificationBadgesToggled(_ sender: NSButton) {
+        let enabled = (sender.state == .on)
+        DockSettings.shared.showNotificationBadges = enabled
+        if enabled {
+            if !LiveAppMenuIntrospector.isAccessibilityTrusted {
+                LiveAppMenuIntrospector.promptForAccessibilityTrust()
+            } else {
+                DockBadgeReader.shared.refreshIfNeeded(force: true)
+            }
+        } else {
+            DockBadgeReader.shared.clear()
+        }
+        reloadControlStates()
+    }
+
     @objc private func onScreenCheckboxToggled(_ sender: NSButton) {
         let screens = NSScreen.screens
         guard sender.tag >= 0, sender.tag < screens.count else { return }
@@ -1849,6 +1885,11 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         reloadControlStates()
     }
 
+    @objc private func onShowMenuBarIconToggled(_ sender: NSButton) {
+        DockSettings.shared.showMenuBarIcon = (sender.state == .on)
+        reloadControlStates()
+    }
+
     @objc private func onLanguageChanged(_ sender: NSPopUpButton) {
         if let raw = sender.selectedItem?.representedObject as? String,
            let lang = AppLanguage(rawValue: raw) {
@@ -1864,10 +1905,164 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     @objc private func onSyncNowClicked() {
         DockModelReader.shared.reloadPlistCache(clearIcons: true)
+        DockBadgeReader.shared.refreshIfNeeded(force: true)
         MultiScreenController.shared.refreshAll(forceLayout: true)
     }
 
     @objc private func onQuitClicked() {
         NSApp.terminate(nil)
+    }
+}
+
+// MARK: - Live Notification Badge Reader via Public Accessibility (Direct / Homebrew Builds, Issue #10)
+
+final class DockBadgeReader {
+    static let shared = DockBadgeReader()
+
+    private(set) var currentSnapshot: DockBadgeSnapshot = .empty
+    var onSnapshotChange: (() -> Void)?
+
+    private var isFetchInFlight = false
+    private var pendingForceRefresh = false
+    private var lastFetchTime: CFAbsoluteTime = 0
+    private let minFetchInterval: CFAbsoluteTime = 1.5
+
+    private init() {}
+
+    func clear() {
+        pendingForceRefresh = false
+        lastFetchTime = 0
+        guard currentSnapshot != .empty else { return }
+        currentSnapshot = .empty
+        onSnapshotChange?()
+    }
+
+    func refreshIfNeeded(force: Bool = false) {
+        guard !DockSettings.effectiveIsSandboxed,
+              !DockSettings.effectiveIsAppStoreBuild,
+              DockSettings.shared.showNotificationBadges,
+              LiveAppMenuIntrospector.isAccessibilityTrusted else {
+            if currentSnapshot != .empty {
+                clear()
+            }
+            return
+        }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        if isFetchInFlight {
+            if force {
+                pendingForceRefresh = true
+            }
+            return
+        }
+        guard force || (now - lastFetchTime) >= minFetchInterval else { return }
+
+        guard let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+            .first(where: { !$0.isTerminated })?.processIdentifier,
+              dockPID > 0 else {
+            return
+        }
+
+        isFetchInFlight = true
+        lastFetchTime = now
+
+        LiveAppMenuIntrospector.axQueue.async { [weak self] in
+            let snapshot = Self.fetchBadgesSynchronously(dockPID: dockPID)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isFetchInFlight = false
+                self.lastFetchTime = CFAbsoluteTimeGetCurrent()
+
+                let stillAllowed = !DockSettings.effectiveIsSandboxed
+                    && !DockSettings.effectiveIsAppStoreBuild
+                    && DockSettings.shared.showNotificationBadges
+                    && LiveAppMenuIntrospector.isAccessibilityTrusted
+                let effectiveSnapshot = stillAllowed ? snapshot : .empty
+
+                if effectiveSnapshot != self.currentSnapshot {
+                    self.currentSnapshot = effectiveSnapshot
+                    self.onSnapshotChange?()
+                }
+                if self.pendingForceRefresh {
+                    self.pendingForceRefresh = false
+                    self.refreshIfNeeded(force: true)
+                }
+            }
+        }
+    }
+
+    private static func fetchBadgesSynchronously(dockPID: pid_t) -> DockBadgeSnapshot {
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.35
+        let dockApp = AXUIElementCreateApplication(dockPID)
+        LiveAppMenuIntrospector.applyTimeout(dockApp, seconds: 0.2)
+
+        var childrenRef: CFTypeRef?
+        let topErr = AXUIElementCopyAttributeValue(dockApp, kAXChildrenAttribute as CFString, &childrenRef)
+        guard topErr == .success, let topChildren = childrenRef as? [AXUIElement] else {
+            return .empty
+        }
+
+        var rawEntries: [DockBadgeMatcher.RawBadgeEntry] = []
+
+        for child in topChildren.prefix(10) {
+            if CFAbsoluteTimeGetCurrent() >= deadline { break }
+            LiveAppMenuIntrospector.applyTimeout(child, seconds: 0.15)
+
+            var roleRef: CFTypeRef?
+            let roleErr = AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleRef)
+            if roleErr == .cannotComplete { break }
+            guard roleErr == .success,
+                  let role = roleRef as? String,
+                  role == (kAXListRole as String) else {
+                continue
+            }
+
+            var listItemsRef: CFTypeRef?
+            let listErr = AXUIElementCopyAttributeValue(child, kAXChildrenAttribute as CFString, &listItemsRef)
+            if listErr == .cannotComplete { break }
+            guard listErr == .success, let dockItems = listItemsRef as? [AXUIElement] else {
+                continue
+            }
+
+            for itemElem in dockItems.prefix(120) {
+                if CFAbsoluteTimeGetCurrent() >= deadline { break }
+                LiveAppMenuIntrospector.applyTimeout(itemElem, seconds: 0.1)
+
+                var statusRef: CFTypeRef?
+                let statusErr = AXUIElementCopyAttributeValue(itemElem, "AXStatusLabel" as CFString, &statusRef)
+                if statusErr == .cannotComplete { break }
+                let rawStatus = (statusErr == .success) ? (statusRef as? String) : nil
+
+                // Only fetch URL/Title for items that actually carry a badge (avoiding extra IPC on idle tiles);
+                // DockBadgeMatcher still prevents URL-backed badges from leaking via title fallback to duplicate copies.
+                guard DockBadgeMatcher.normalizedBadgeText(rawStatus) != nil else {
+                    continue
+                }
+
+                var itemURL: URL?
+                var urlRef: CFTypeRef?
+                let urlErr = AXUIElementCopyAttributeValue(itemElem, kAXURLAttribute as CFString, &urlRef)
+                if urlErr == .cannotComplete { break }
+                if urlErr == .success {
+                    if let urlObj = urlRef as? URL, urlObj.isFileURL {
+                        itemURL = urlObj
+                    } else if let urlStr = urlRef as? String, let parsed = URL(string: urlStr), parsed.isFileURL {
+                        itemURL = parsed
+                    }
+                }
+
+                var titleStr: String?
+                var titleRef: CFTypeRef?
+                let titleErr = AXUIElementCopyAttributeValue(itemElem, kAXTitleAttribute as CFString, &titleRef)
+                if titleErr == .cannotComplete { break }
+                if titleErr == .success {
+                    titleStr = titleRef as? String
+                }
+
+                rawEntries.append(.init(url: itemURL, title: titleStr, rawBadge: rawStatus))
+            }
+        }
+
+        return DockBadgeMatcher.buildSnapshot(from: rawEntries)
     }
 }

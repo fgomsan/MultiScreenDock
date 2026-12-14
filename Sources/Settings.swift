@@ -109,6 +109,9 @@ final class DockSettings {
 
     static let bundleIdentifier = "io.github.fgomsan.MultiScreenDock"
     static let launchAgentLabel = "io.github.fgomsan.multiscreendock"
+    static let statusItemAutosaveName: NSStatusItem.AutosaveName = "MultiScreenDockStatusItem"
+    static let nativeStatusItemVisibleKey = "NSStatusItem Visible MultiScreenDockStatusItem"
+    static let legacyStatusItemVisibleKey = "NSStatusItem Visible Item-0"
 
     #if APP_STORE
     static let isAppStoreBuild = true
@@ -153,6 +156,8 @@ final class DockSettings {
         static let perScreenDockPositions = "perScreenDockPositions"
         static let showSecondaryMenuBar = "showSecondaryMenuBar"
         static let reserveDockSpaceForWindows = "reserveDockSpaceForWindows"
+        static let showMenuBarIcon = "showMenuBarIcon"
+        static let showNotificationBadges = "showNotificationBadges"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
         static let didMigrateFullScreenDefaultV143 = "didMigrateFullScreenDefaultV143"
     }
@@ -160,6 +165,7 @@ final class DockSettings {
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
 
     var onChange: (() -> Void)?
+    var onMenuBarIconVisibilityChange: ((Bool) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -183,7 +189,8 @@ final class DockSettings {
             Keys.appearanceMode: DockAppearanceMode.system.rawValue,
             Keys.dockPosition: DockPositionPreference.system.rawValue,
             Keys.showSecondaryMenuBar: false,
-            Keys.reserveDockSpaceForWindows: false
+            Keys.reserveDockSpaceForWindows: false,
+            Keys.showNotificationBadges: true
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -399,6 +406,76 @@ final class DockSettings {
         get { defaults.bool(forKey: Keys.reserveDockSpaceForWindows) }
         set {
             defaults.set(newValue, forKey: Keys.reserveDockSpaceForWindows)
+            onChange?()
+        }
+    }
+
+    /// Pure helper reconciling stored in-app preference with macOS's native NSStatusItem visibility keys
+    /// (both the explicit `MultiScreenDockStatusItem` autosaveName and legacy pre-v1.8 `Item-0`).
+    static func resolveInitialMenuBarIconVisibility(
+        storedPreference: Bool?,
+        nativeVisible: Bool?,
+        legacyNativeVisible: Bool?
+    ) -> Bool {
+        if let nativeVisible = nativeVisible {
+            return nativeVisible
+        }
+        if let storedPreference = storedPreference {
+            return storedPreference
+        }
+        if let legacyNativeVisible = legacyNativeVisible {
+            return legacyNativeVisible
+        }
+        return true
+    }
+
+    var showMenuBarIcon: Bool {
+        get {
+            (defaults.object(forKey: Keys.showMenuBarIcon) as? Bool) ?? true
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.showMenuBarIcon)
+            defaults.set(newValue, forKey: Self.nativeStatusItemVisibleKey)
+            onMenuBarIconVisibilityChange?(newValue)
+            onChange?()
+        }
+    }
+
+    @discardableResult
+    func reconcileInitialMenuBarIconVisibility() -> Bool {
+        let stored = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool
+        let native = defaults.object(forKey: Self.nativeStatusItemVisibleKey) as? Bool
+        let legacy = defaults.object(forKey: Self.legacyStatusItemVisibleKey) as? Bool
+        let resolved = Self.resolveInitialMenuBarIconVisibility(
+            storedPreference: stored,
+            nativeVisible: native,
+            legacyNativeVisible: legacy
+        )
+        if stored != resolved {
+            defaults.set(resolved, forKey: Keys.showMenuBarIcon)
+        }
+        if native != resolved {
+            defaults.set(resolved, forKey: Self.nativeStatusItemVisibleKey)
+        }
+        return resolved
+    }
+
+    func syncMenuBarIconVisibilityFromSystem(_ visible: Bool) {
+        if (defaults.object(forKey: Keys.showMenuBarIcon) as? Bool) != visible {
+            defaults.set(visible, forKey: Keys.showMenuBarIcon)
+        }
+        if (defaults.object(forKey: Self.nativeStatusItemVisibleKey) as? Bool) != visible {
+            defaults.set(visible, forKey: Self.nativeStatusItemVisibleKey)
+        }
+    }
+
+    var showNotificationBadges: Bool {
+        get {
+            guard !Self.effectiveIsSandboxed && !Self.effectiveIsAppStoreBuild else { return false }
+            return defaults.bool(forKey: Keys.showNotificationBadges)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.showNotificationBadges)
             onChange?()
         }
     }

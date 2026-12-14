@@ -119,7 +119,11 @@ final class MultiScreenController {
         DockSettings.shared.onChange = { [weak self] in
             DockWindowSpaceReserver.shared.invalidatePendingAdjustments()
             self?.cancelAllPendingTransitions()
+            DockBadgeReader.shared.refreshIfNeeded(force: true)
             self?.refreshAll(forceLayout: true)
+        }
+        DockBadgeReader.shared.onSnapshotChange = { [weak self] in
+            self?.refreshAll(forceLayout: false)
         }
 
         let nc = NotificationCenter.default
@@ -148,6 +152,7 @@ final class MultiScreenController {
         )
 
         refreshAll(forceLayout: true)
+        DockBadgeReader.shared.refreshIfNeeded(force: true)
 
         let timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
             self?.periodicTick()
@@ -264,6 +269,7 @@ final class MultiScreenController {
     @objc private func handleWorkspaceEvent() {
         workspaceDebounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
+            DockBadgeReader.shared.refreshIfNeeded()
             self?.refreshAll(forceLayout: false)
         }
         workspaceDebounceWorkItem = work
@@ -278,6 +284,7 @@ final class MultiScreenController {
     @objc private func handleScreensDidWake() {
         isScreensAsleep = false
         clockTick()
+        DockBadgeReader.shared.refreshIfNeeded(force: true)
         refreshAll(forceLayout: true)
     }
 
@@ -344,6 +351,8 @@ final class MultiScreenController {
 
         // Skip expensive CGWindowListCopyWindowInfo polling when no display is enabled
         guard hasAnyEnabledScreen else { return }
+
+        DockBadgeReader.shared.refreshIfNeeded()
 
         let mode = settings.visibilityMode
         if mode == .alwaysVisible && settings.reserveDockSpaceForWindows {
@@ -647,7 +656,10 @@ final class MultiScreenController {
         // Only enumerate Dock items & running apps when at least one display will actually render a bar
         let items: [DockItem] = eligiblePlans.isEmpty
             ? []
-            : DockModelReader.shared.buildItems(includeUnpinnedRunning: settings.showRunningUnpinned)
+            : DockModelReader.shared.buildItems(
+                includeUnpinnedRunning: settings.showRunningUnpinned,
+                badgeSnapshot: DockBadgeReader.shared.currentSnapshot
+            )
         let mousePos = NSEvent.mouseLocation
 
         for plan in plans {

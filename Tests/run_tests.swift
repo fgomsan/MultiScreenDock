@@ -1794,6 +1794,171 @@ func testV170PerDisplayDockPosition() {
     ), "Bottom window staying within visibleFrame.maxY (695) must pass verification")
 }
 
+func testV180MenuBarPersistenceAndNotificationBadges() {
+    let suiteName = "io.github.fgomsan.MultiScreenDock.tests.v180.\(UUID().uuidString)"
+    guard let suite = UserDefaults(suiteName: suiteName) else {
+        expect(false, "Failed to create isolated UserDefaults suite for v1.8.0 tests")
+        return
+    }
+    defer { suite.removePersistentDomain(forName: suiteName) }
+
+    // 1. Issue #11: Pure initial menu bar visibility reconciliation across stored, native, and legacy Item-0 keys
+    expect(DockSettings.resolveInitialMenuBarIconVisibility(storedPreference: nil, nativeVisible: nil, legacyNativeVisible: nil) == true,
+           "Fresh install must default to showing the menu bar icon")
+    expect(DockSettings.resolveInitialMenuBarIconVisibility(storedPreference: nil, nativeVisible: nil, legacyNativeVisible: false) == false,
+           "Legacy pre-v1.8 Item-0 hidden preference must be migrated and preserved")
+    expect(DockSettings.resolveInitialMenuBarIconVisibility(storedPreference: false, nativeVisible: nil, legacyNativeVisible: nil) == false,
+           "Stored in-app hidden preference must persist across restarts")
+    expect(DockSettings.resolveInitialMenuBarIconVisibility(storedPreference: true, nativeVisible: false, legacyNativeVisible: nil) == false,
+           "External macOS System Settings hide (nativeVisible=false) must override stale true stored preference")
+    expect(DockSettings.resolveInitialMenuBarIconVisibility(storedPreference: false, nativeVisible: true, legacyNativeVisible: false) == true,
+           "External macOS System Settings re-enable (nativeVisible=true) must restore the menu bar icon")
+
+    // 2. Issue #11: DockSettings isolated UserDefaults persistence & bidirectional sync
+    suite.set(false, forKey: DockSettings.legacyStatusItemVisibleKey)
+    let settings = DockSettings(defaults: suite)
+    expect(settings.reconcileInitialMenuBarIconVisibility() == false,
+           "reconcileInitialMenuBarIconVisibility must migrate legacy Item-0=false to hidden")
+    expect(settings.showMenuBarIcon == false,
+           "Migrated showMenuBarIcon must read false")
+    expect((suite.object(forKey: DockSettings.nativeStatusItemVisibleKey) as? Bool) == false,
+           "Migrated nativeStatusItemVisibleKey must persist false")
+
+    var observedVisible: Bool?
+    settings.onMenuBarIconVisibilityChange = { observedVisible = $0 }
+    settings.showMenuBarIcon = true
+    expect(observedVisible == true, "Toggling showMenuBarIcon true must notify status item visibility callback")
+    expect((suite.object(forKey: DockSettings.nativeStatusItemVisibleKey) as? Bool) == true,
+           "Setting showMenuBarIcon=true must sync nativeStatusItemVisibleKey=true")
+
+    settings.syncMenuBarIconVisibilityFromSystem(false)
+    expect(settings.showMenuBarIcon == false,
+           "syncMenuBarIconVisibilityFromSystem(false) must persist hidden state across restarts")
+    let reloadedSettings = DockSettings(defaults: suite)
+    expect(reloadedSettings.reconcileInitialMenuBarIconVisibility() == false,
+           "Re-created DockSettings after simulated restart must stay hidden")
+
+    // 3. Issue #10: Badge text sanitization & matching logic
+    expect(DockBadgeMatcher.normalizedBadgeText(nil) == nil, "nil badge must normalize to nil")
+    expect(DockBadgeMatcher.normalizedBadgeText("") == nil, "empty badge must normalize to nil")
+    expect(DockBadgeMatcher.normalizedBadgeText("   \n\t ") == nil, "whitespace-only badge must normalize to nil")
+    expect(DockBadgeMatcher.normalizedBadgeText(" 42 ") == "42", "numeric badge must trim whitespace cleanly")
+    expect(DockBadgeMatcher.normalizedBadgeText("999") == "999", "3-digit badge must stay exact")
+    expect(DockBadgeMatcher.normalizedBadgeText("1,250") == "1.2k", "4-digit badge must abbreviate explicitly to compact form")
+    expect(DockBadgeMatcher.normalizedBadgeText("12345") == "12k", "5-digit badge must abbreviate explicitly to prevent silent digit clipping")
+    expect(DockBadgeMatcher.normalizedBadgeText("250000") == "99k+", "6+ digit badge must cap explicitly at 99k+")
+    expect(DockBadgeMatcher.normalizedBadgeText("•") == "•", "bullet badge must be preserved")
+    expect(DockBadgeMatcher.normalizedBadgeText("NEWALERT") == "NEW…", "excessively long non-numeric badge must truncate to 4 chars")
+
+    let mailURL = URL(fileURLWithPath: "/System/Applications/Mail.app")
+    let slackURL = URL(fileURLWithPath: "/Applications/Slack.app")
+    let xcodeMain = URL(fileURLWithPath: "/Applications/Xcode.app")
+    let xcodeAlt = URL(fileURLWithPath: "/Users/test/Desktop/Xcode.app")
+    let safariCryptex = URL(fileURLWithPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app")
+    let safariApp = URL(fileURLWithPath: "/Applications/Safari.app")
+    let messagesURL = URL(fileURLWithPath: "/System/Applications/Messages.app")
+
+    let snapshot = DockBadgeMatcher.buildSnapshot(from: [
+        .init(url: mailURL, title: "Mail", rawBadge: "5"),
+        .init(url: slackURL, title: "Slack", rawBadge: "•"),
+        .init(url: xcodeMain, title: "Xcode", rawBadge: "2"),
+        .init(url: safariApp, title: "Safari", rawBadge: "1"),
+        .init(url: nil, title: "Messages", rawBadge: "12"),
+        .init(url: URL(fileURLWithPath: "/Applications/Notes.app"), title: "Notes", rawBadge: "   ")
+    ])
+
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.mail", url: mailURL), label: "Mail", in: snapshot) == "5",
+           "Exact normalized path must match Mail badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.tinyspeck.slackmacgap", url: slackURL), label: "Slack", in: snapshot) == "•",
+           "Exact normalized path must match Slack bullet badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.dt.Xcode", url: xcodeMain), label: "Xcode", in: snapshot) == "2",
+           "Exact path copy of Xcode must match its badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.dt.Xcode", url: xcodeAlt), label: "Xcode", in: snapshot) == nil,
+           "Distinct non-system copy of Xcode even with identical label 'Xcode' must NOT inherit badge from /Applications/Xcode.app")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.Safari", url: safariCryptex), label: "Safari", in: snapshot) == "1",
+           "System Cryptex alias path for Safari must match Safari.app badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.MobileSMS", url: messagesURL), label: "Messages", in: snapshot) == "12",
+           "Unique title fallback must match when AXURL is absent")
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.Notes", url: URL(fileURLWithPath: "/Applications/Notes.app")), label: "Notes", in: snapshot) == nil,
+           "Whitespace-only raw badge must not match")
+    expect(DockBadgeMatcher.badgeLabel(for: .trash(isFull: true), label: "Trash", in: snapshot) == nil,
+           "Trash tile must never display an app notification badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .spacer(isSmall: false), label: "", in: snapshot) == nil,
+           "Spacer tile must never display an app notification badge")
+    expect(DockBadgeMatcher.badgeLabel(for: .directoryOrFile(url: URL(fileURLWithPath: "/tmp"), isDirectory: true), label: "Mail", in: snapshot) == nil,
+           "Folder tile named Mail must never inherit Mail.app notification badge")
+
+    let mailTrailingSlashURL = URL(string: "file:///System/Applications/Mail.app/")!
+    let snapshotWithTrailingSlash = DockBadgeMatcher.buildSnapshot(from: [
+        .init(url: mailTrailingSlashURL, title: "Mail", rawBadge: "7")
+    ])
+    expect(DockBadgeMatcher.badgeLabel(for: .application(bundleID: "com.apple.mail", url: mailURL), label: "Mail", in: snapshotWithTrailingSlash) == "7",
+           "AXURL with trailing slash must normalize and match Mail.app without trailing slash")
+
+    // 4. Issue #10: DockItem equality detects badge changes while structuralSignature stays invariant (in-place update!)
+    let itemNoBadge = DockItem(id: "pinned-mail-0", label: "Mail", kind: .application(bundleID: "com.apple.mail", url: mailURL), icon: NSImage(), isRunning: true, isFrontmost: false, badgeLabel: nil)
+    let itemBadge3 = DockItem(id: "pinned-mail-0", label: "Mail", kind: .application(bundleID: "com.apple.mail", url: mailURL), icon: NSImage(), isRunning: true, isFrontmost: false, badgeLabel: "3")
+    expect(itemNoBadge != itemBadge3, "Changing badgeLabel must mark DockItem as changed so tile updates in place")
+    expect(DockLayoutMath.structuralSignature(for: [itemNoBadge]) == DockLayoutMath.structuralSignature(for: [itemBadge3]),
+           "Changing badgeLabel must keep structuralSignature identical so subviews are never torn down")
+
+    // 5. Issue #10: Badge layout geometry math across icon sizes and single vs multi-digit counts
+    let smallIcon = NSRect(x: 2.5, y: 9, width: 36, height: 36)
+    let singleLayout = DockBadgeLayoutMath.badgeLayout(forIconFrame: smallIcon, badgeText: "3")
+    expect(abs(singleLayout.frame.width - singleLayout.frame.height) < 0.01,
+           "Single-character badge must be a perfect circle")
+    expect(singleLayout.frame.maxX <= smallIcon.maxX && singleLayout.frame.maxY <= smallIcon.maxY,
+           "Badge must stay cleanly anchored at top-right of icon frame")
+    expect(abs(singleLayout.cornerRadius - singleLayout.frame.height / 2.0) < 0.01,
+           "Badge cornerRadius must be half its height (capsule/circle)")
+
+    let multiLayout = DockBadgeLayoutMath.badgeLayout(forIconFrame: smallIcon, badgeText: "99+")
+    expect(multiLayout.frame.width > singleLayout.frame.width,
+           "Multi-character badge must expand horizontally into a capsule")
+    expect(multiLayout.frame.width <= smallIcon.width,
+           "Multi-character badge width must stay bounded within the icon width")
+
+    let tinyIcon = NSRect(x: 2.5, y: 9, width: 28, height: 28)
+    let compactHighCount = DockBadgeLayoutMath.badgeLayout(forIconFrame: tinyIcon, badgeText: "99k+")
+    let measuredHigh = ceil(("99k+" as NSString).size(withAttributes: [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: compactHighCount.fontSize, weight: .bold)
+    ]).width)
+    expect(measuredHigh <= compactHighCount.frame.width,
+           "Abbreviated high count '99k+' must fit cleanly inside 28 pt icon badge without clipping digits")
+
+    let bigIcon = NSRect(x: 4, y: 12, width: 64, height: 64)
+    let bigLayout = DockBadgeLayoutMath.badgeLayout(forIconFrame: bigIcon, badgeText: "3")
+    expect(bigLayout.frame.height > singleLayout.frame.height && bigLayout.fontSize > singleLayout.fontSize,
+           "Badge must scale proportionally upward during 120 Hz hover magnification")
+
+    // 6. Issue #10: App Store / Sandbox gating for showNotificationBadges
+    let prevMAS = DockSettings.overrideIsAppStoreBuildForTesting
+    let prevSB = DockSettings.overrideIsSandboxedForTesting
+    defer {
+        DockSettings.overrideIsAppStoreBuildForTesting = prevMAS
+        DockSettings.overrideIsSandboxedForTesting = prevSB
+    }
+    DockSettings.overrideIsAppStoreBuildForTesting = false
+    DockSettings.overrideIsSandboxedForTesting = false
+    expect(settings.showNotificationBadges == true, "Direct non-sandboxed build must default showNotificationBadges to true")
+    DockSettings.overrideIsAppStoreBuildForTesting = true
+    expect(settings.showNotificationBadges == false, "Mac App Store build must always disable showNotificationBadges")
+    DockSettings.overrideIsAppStoreBuildForTesting = false
+    DockSettings.overrideIsSandboxedForTesting = true
+    expect(settings.showNotificationBadges == false, "Sandboxed build must always disable showNotificationBadges")
+
+    // 7. All 8 languages provide non-empty v1.8.0 localized strings
+    let prevLang = L10n.overrideLanguageForTesting
+    defer { L10n.overrideLanguageForTesting = prevLang }
+    for lang in AppLanguage.allCases where lang != .system {
+        L10n.overrideLanguageForTesting = lang
+        expect(!L10n.showMenuBarIcon.isEmpty, "showMenuBarIcon empty for \(lang)")
+        expect(!L10n.showNotificationBadges.isEmpty, "showNotificationBadges empty for \(lang)")
+        expect(L10n.notificationBadgeAccessibilityValue("5").contains("5"),
+               "notificationBadgeAccessibilityValue must embed count for \(lang)")
+    }
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -1821,6 +1986,7 @@ struct TestRunner {
         testV161AuditHardeningAndWindowSpaceReservation()
         testIssue9ClickThroughAndNoShrinkingLoop()
         testV170PerDisplayDockPosition()
+        testV180MenuBarPersistenceAndNotificationBadges()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

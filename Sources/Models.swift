@@ -66,6 +66,151 @@ enum DockPersistentOtherEntry: Equatable {
     case spacer(isSmall: Bool)
 }
 
+struct DockBadgeSnapshot: Equatable {
+    let byNormalizedPath: [String: String]
+    let byUniqueAppName: [String: String]
+    let byUniqueLowercaseTitle: [String: String]
+
+    static let empty = DockBadgeSnapshot(
+        byNormalizedPath: [:],
+        byUniqueAppName: [:],
+        byUniqueLowercaseTitle: [:]
+    )
+}
+
+enum DockBadgeMatcher {
+    struct RawBadgeEntry {
+        let url: URL?
+        let title: String?
+        let rawBadge: String?
+    }
+
+    static func normalizedBadgeText(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Abbreviate large numeric counts explicitly so digits are never silently clipped into misleading numbers.
+        let compactDigits = trimmed.replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\u{00A0}", with: "")
+        if !compactDigits.isEmpty,
+           compactDigits.allSatisfy({ $0.isASCII && $0.isNumber }),
+           let count = Int(compactDigits) {
+            if count <= 999 {
+                return "\(count)"
+            } else if count < 10_000 {
+                let tenths = count / 100
+                let whole = tenths / 10
+                let frac = tenths % 10
+                return frac == 0 ? "\(whole)k" : "\(whole).\(frac)k"
+            } else if count < 100_000 {
+                return "\(count / 1000)k"
+            } else {
+                return "99k+"
+            }
+        }
+
+        if trimmed.count > 4 {
+            return String(trimmed.prefix(3)) + "…"
+        }
+        return trimmed
+    }
+
+    static func buildSnapshot(from entries: [RawBadgeEntry]) -> DockBadgeSnapshot {
+        var byPath: [String: String] = [:]
+        var allPathsSeen = Set<String>()
+        var allAppNameCounts: [String: Int] = [:]
+        var allTitleCounts: [String: Int] = [:]
+        var appNameBadges: [String: String] = [:]
+        var urlLessTitleBadges: [String: String] = [:]
+
+        // First pass: count all identities (including unbadged Dock items) so duplicate copies are never conflated.
+        for entry in entries {
+            if let url = entry.url {
+                let norm = AppInstanceMatcher.normalizedPath(url)
+                if allPathsSeen.insert(norm).inserted {
+                    let appName = url.lastPathComponent
+                    if !appName.isEmpty {
+                        allAppNameCounts[appName, default: 0] += 1
+                    }
+                }
+            }
+            if let rawTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawTitle.isEmpty {
+                allTitleCounts[rawTitle.lowercased(), default: 0] += 1
+            }
+        }
+
+        // Second pass: record badges without letting URL-backed badges leak across distinct copies via title fallback.
+        for entry in entries {
+            guard let badge = normalizedBadgeText(entry.rawBadge) else { continue }
+            if let url = entry.url {
+                let norm = AppInstanceMatcher.normalizedPath(url)
+                byPath[norm] = badge
+                let appName = url.lastPathComponent
+                if !appName.isEmpty {
+                    appNameBadges[appName] = badge
+                }
+            } else if let rawTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawTitle.isEmpty {
+                urlLessTitleBadges[rawTitle.lowercased()] = badge
+            }
+        }
+
+        let uniqueByAppName = appNameBadges.filter { allAppNameCounts[$0.key] == 1 }
+        let uniqueByTitle = urlLessTitleBadges.filter { allTitleCounts[$0.key] == 1 }
+        return DockBadgeSnapshot(
+            byNormalizedPath: byPath,
+            byUniqueAppName: uniqueByAppName,
+            byUniqueLowercaseTitle: uniqueByTitle
+        )
+    }
+
+    static func badgeLabel(for kind: DockItemKind, label: String, in snapshot: DockBadgeSnapshot) -> String? {
+        guard !snapshot.byNormalizedPath.isEmpty
+            || !snapshot.byUniqueAppName.isEmpty
+            || !snapshot.byUniqueLowercaseTitle.isEmpty else {
+            return nil
+        }
+
+        switch kind {
+        case .application(_, let url):
+            let norm = AppInstanceMatcher.normalizedPath(url)
+            if let exact = snapshot.byNormalizedPath[norm] {
+                return exact
+            }
+            let appName = url.lastPathComponent
+            if !appName.isEmpty, let byName = snapshot.byUniqueAppName[appName] {
+                // Only fall back to filename when path aliases (e.g. Cryptex /System/Volumes/Preboot or AppTranslocation)
+                // or when no conflicting exact path exists in the snapshot for that app name.
+                let hasDistinctExactSameName = snapshot.byNormalizedPath.keys.contains {
+                    URL(fileURLWithPath: $0).lastPathComponent == appName && $0 != norm
+                }
+                let isAliasPath = norm.hasPrefix("/System/") || norm.contains("/AppTranslocation/")
+                if !hasDistinctExactSameName || isAliasPath {
+                    return byName
+                }
+            }
+            let titleKey = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !titleKey.isEmpty, let byTitle = snapshot.byUniqueLowercaseTitle[titleKey] {
+                return byTitle
+            }
+            return nil
+
+        case .finder:
+            let finderNorm = AppInstanceMatcher.normalizedPath(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+            if let exact = snapshot.byNormalizedPath[finderNorm] {
+                return exact
+            }
+            return snapshot.byUniqueAppName["Finder.app"]
+
+        case .directoryOrFile, .separator, .spacer, .trash:
+            return nil
+        }
+    }
+}
+
 struct DockItem: Equatable {
     let id: String
     let label: String
@@ -73,13 +218,33 @@ struct DockItem: Equatable {
     let icon: NSImage
     let isRunning: Bool
     let isFrontmost: Bool
+    let badgeLabel: String?
+
+    init(
+        id: String,
+        label: String,
+        kind: DockItemKind,
+        icon: NSImage,
+        isRunning: Bool,
+        isFrontmost: Bool,
+        badgeLabel: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.icon = icon
+        self.isRunning = isRunning
+        self.isFrontmost = isFrontmost
+        self.badgeLabel = badgeLabel
+    }
 
     static func == (lhs: DockItem, rhs: DockItem) -> Bool {
         lhs.id == rhs.id &&
         lhs.label == rhs.label &&
         lhs.kind == rhs.kind &&
         lhs.isRunning == rhs.isRunning &&
-        lhs.isFrontmost == rhs.isFrontmost
+        lhs.isFrontmost == rhs.isFrontmost &&
+        lhs.badgeLabel == rhs.badgeLabel
     }
 }
 
@@ -469,7 +634,7 @@ final class DockModelReader {
         return live[idx]
     }
 
-    func buildItems(includeUnpinnedRunning: Bool) -> [DockItem] {
+    func buildItems(includeUnpinnedRunning: Bool, badgeSnapshot: DockBadgeSnapshot = .empty) -> [DockItem] {
         let workspace = NSWorkspace.shared
         let runningApps = workspace.runningApplications.filter { !$0.isTerminated }
         let indexedRunning = AppInstanceMatcher.indexCandidates(
@@ -493,7 +658,8 @@ final class DockModelReader {
             kind: .finder,
             icon: iconForFile(finderURL.path),
             isRunning: true,
-            isFrontmost: frontmostBundleID == finderBundleID
+            isFrontmost: frontmostBundleID == finderBundleID,
+            badgeLabel: DockBadgeMatcher.badgeLabel(for: .finder, label: L10n.finderLabel, in: badgeSnapshot)
         ))
 
         // 2. Apps ancladas en com.apple.dock (persistent-apps)
@@ -523,14 +689,16 @@ final class DockModelReader {
                 }
                 let running = (matchedApp != nil)
                 let front = (matchedApp != nil && matchedApp?.processIdentifier == frontmostPID)
+                let appKind: DockItemKind = .application(bundleID: bundleID, url: url)
 
                 items.append(DockItem(
                     id: "pinned-\(bundleID ?? url.path)-\(idx)",
                     label: label,
-                    kind: .application(bundleID: bundleID, url: url),
+                    kind: appKind,
                     icon: iconForFile(url.path),
                     isRunning: running,
-                    isFrontmost: front
+                    isFrontmost: front,
+                    badgeLabel: DockBadgeMatcher.badgeLabel(for: appKind, label: label, in: badgeSnapshot)
                 ))
             }
         }
@@ -551,14 +719,16 @@ final class DockModelReader {
                 let name = app.localizedName ?? appURL.deletingPathExtension().lastPathComponent
                 let front = (app.processIdentifier == frontmostPID)
                 let icon = app.icon ?? iconForFile(appURL.path)
+                let appKind: DockItemKind = .application(bundleID: bid, url: appURL)
 
                 extraItems.append(DockItem(
                     id: "running-\(app.processIdentifier)-\(appURL.path)",
                     label: name,
-                    kind: .application(bundleID: bid, url: appURL),
+                    kind: appKind,
                     icon: icon,
                     isRunning: true,
-                    isFrontmost: front
+                    isFrontmost: front,
+                    badgeLabel: DockBadgeMatcher.badgeLabel(for: appKind, label: name, in: badgeSnapshot)
                 ))
             }
 

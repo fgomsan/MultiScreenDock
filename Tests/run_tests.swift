@@ -1975,6 +1975,158 @@ func testV180MenuBarPersistenceAndNotificationBadges() {
     }
 }
 
+func testV190WindowCyclingAndFolderStackSymlinksAliases() {
+    // 1. PR #13: WindowCyclerMath subrole filtering
+    expect(WindowCyclerMath.isCycleableWindow(role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String),
+           "Standard AXWindow must be cycleable")
+    expect(WindowCyclerMath.isCycleableWindow(role: kAXWindowRole as String, subrole: kAXDialogSubrole as String),
+           "Dialog AXWindow must be cycleable")
+    expect(WindowCyclerMath.isCycleableWindow(role: kAXWindowRole as String, subrole: nil),
+           "AXWindow with nil subrole must be cycleable")
+    expect(!WindowCyclerMath.isCycleableWindow(role: kAXWindowRole as String, subrole: "AXSheet"),
+           "Sheet subrole must NOT be cycleable")
+    expect(!WindowCyclerMath.isCycleableWindow(role: kAXWindowRole as String, subrole: kAXFloatingWindowSubrole as String),
+           "Floating window auxiliary subrole must NOT be cycleable")
+    expect(!WindowCyclerMath.isCycleableWindow(role: kAXWindowRole as String, subrole: kAXSystemDialogSubrole as String),
+           "System dialog auxiliary subrole must NOT be cycleable")
+    expect(!WindowCyclerMath.isCycleableWindow(role: kAXButtonRole as String, subrole: kAXStandardWindowSubrole as String),
+           "Non-AXWindow role must NOT be cycleable")
+
+    // 2. PR #13: WindowCyclerMath deterministic sorting & tie-breaking regardless of stack order
+    let keyA = WindowCyclerMath.stableKey(title: "Alpha", position: CGPoint(x: 100, y: 100), size: CGSize(width: 800, height: 600))
+    let keyB = WindowCyclerMath.stableKey(title: "Beta", position: CGPoint(x: 200, y: 100), size: CGSize(width: 800, height: 600))
+    let order1 = WindowCyclerMath.sortedIndices(for: [
+        .init(index: 0, stableKey: keyB, tieBreaker: 20),
+        .init(index: 1, stableKey: keyA, tieBreaker: 30),
+        .init(index: 2, stableKey: keyA, tieBreaker: 10)
+    ])
+    expect(order1 == [2, 1, 0], "Identical stableKeys must break ties deterministically via tieBreaker (got \(order1))")
+
+    let order2 = WindowCyclerMath.sortedIndices(for: [
+        .init(index: 0, stableKey: keyA, tieBreaker: 10),
+        .init(index: 1, stableKey: keyB, tieBreaker: 20),
+        .init(index: 2, stableKey: keyA, tieBreaker: 30)
+    ])
+    expect(order2 == [0, 2, 1], "Reordered input stack must preserve identical canonical order by (stableKey, tieBreaker)")
+
+    // 3. PR #13: Forward & reverse (Shift) cyclic indexing
+    expect(WindowCyclerMath.nextTargetPosition(count: 0, currentPosition: nil, reverse: false) == nil, "0 windows cannot cycle")
+    expect(WindowCyclerMath.nextTargetPosition(count: 1, currentPosition: 0, reverse: false) == nil, "1 window cannot cycle")
+    expect(WindowCyclerMath.nextTargetPosition(count: 3, currentPosition: 0, reverse: false) == 1, "Forward 0 -> 1")
+    expect(WindowCyclerMath.nextTargetPosition(count: 3, currentPosition: 2, reverse: false) == 0, "Forward wrap 2 -> 0")
+    expect(WindowCyclerMath.nextTargetPosition(count: 3, currentPosition: 0, reverse: true) == 2, "Reverse wrap 0 -> 2")
+    expect(WindowCyclerMath.nextTargetPosition(count: 3, currentPosition: 2, reverse: true) == 1, "Reverse 2 -> 1")
+    expect(WindowCyclerMath.nextTargetPosition(count: 3, currentPosition: nil, reverse: false) == 0, "Unknown current forward -> 0")
+    expect(WindowCyclerMath.nextTargetPosition(count: 3, currentPosition: nil, reverse: true) == 2, "Unknown current reverse -> last")
+
+    // 4. Issue #12: FolderStackEngine UNIX symlink & Finder alias subfolder traversal + safety guards
+    let fm = FileManager.default
+    let rootTmp = fm.temporaryDirectory.appendingPathComponent("msd-v190-stack-\(UUID().uuidString)")
+    let parentDir = rootTmp.appendingPathComponent("ParentStack")
+    let targetDir = rootTmp.appendingPathComponent("RealTargetFolder")
+    let nestedFile = targetDir.appendingPathComponent("nested-doc.txt")
+    let plainFile = rootTmp.appendingPathComponent("plain-target.txt")
+    let fakeAppBundle = rootTmp.appendingPathComponent("SampleTool.app")
+    try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+    try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+    try? fm.createDirectory(at: fakeAppBundle.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    try? "hello".write(to: nestedFile, atomically: true, encoding: .utf8)
+    try? "file".write(to: plainFile, atomically: true, encoding: .utf8)
+    defer { try? fm.removeItem(at: rootTmp) }
+
+    // 4a. UNIX symlink to real folder
+    let folderSymlink = parentDir.appendingPathComponent("LinkedFolder")
+    try? fm.createSymbolicLink(at: folderSymlink, withDestinationURL: targetDir)
+
+    // 4b. Chained UNIX symlink -> symlink -> real folder
+    let chainedSymlink = parentDir.appendingPathComponent("ChainedFolderLink")
+    try? fm.createSymbolicLink(at: chainedSymlink, withDestinationURL: folderSymlink)
+
+    // 4c. Broken UNIX symlink
+    let brokenSymlink = parentDir.appendingPathComponent("BrokenLink")
+    try? fm.createSymbolicLink(at: brokenSymlink, withDestinationURL: rootTmp.appendingPathComponent("DoesNotExist"))
+
+    // 4d. UNIX symlink to a regular file (must NOT be treated as subfolder)
+    let fileSymlink = parentDir.appendingPathComponent("LinkedFile")
+    try? fm.createSymbolicLink(at: fileSymlink, withDestinationURL: plainFile)
+
+    // 4e. UNIX symlink to a macOS .app package (must NOT be treated as subfolder)
+    let appSymlink = parentDir.appendingPathComponent("LinkedApp")
+    try? fm.createSymbolicLink(at: appSymlink, withDestinationURL: fakeAppBundle)
+
+    // 4f. Real Finder Alias file pointing to targetDir
+    let finderAlias = parentDir.appendingPathComponent("AliasedFolder")
+    if let aliasBookmark = try? targetDir.bookmarkData(
+        options: [.suitableForBookmarkFile],
+        includingResourceValuesForKeys: nil,
+        relativeTo: nil
+    ) {
+        try? URL.writeBookmarkData(aliasBookmark, to: finderAlias)
+    }
+
+    let entries = (try? FolderStackEngine.readDirectoryEntries(at: parentDir, sortOrder: .name)) ?? []
+    let byName = Dictionary(uniqueKeysWithValues: entries.map { ($0.url.lastPathComponent, $0) })
+
+    let canonicalTarget = targetDir.resolvingSymlinksInPath().standardizedFileURL
+
+    if let symEntry = byName["LinkedFolder"] {
+        expect(symEntry.isSubfolder == true, "UNIX symlink to directory must be marked as navigable subfolder")
+        expect(symEntry.url.lastPathComponent == "LinkedFolder", "entry.url must preserve original symlink path for reveal/drag")
+        expect(symEntry.navigationTargetURL.resolvingSymlinksInPath().standardizedFileURL == canonicalTarget,
+               "navigationTargetURL must resolve symlink to real target folder")
+        let nested = (try? FolderStackEngine.readDirectoryEntries(at: symEntry.navigationTargetURL, sortOrder: .name)) ?? []
+        expect(nested.contains { $0.url.lastPathComponent == "nested-doc.txt" },
+               "Traversing symlinked subfolder must list its nested contents")
+    } else {
+        expect(false, "LinkedFolder entry missing from readDirectoryEntries")
+    }
+
+    if let chainedEntry = byName["ChainedFolderLink"] {
+        expect(chainedEntry.isSubfolder == true, "Chained symlink to folder must be marked as navigable subfolder")
+        expect(chainedEntry.navigationTargetURL.resolvingSymlinksInPath().standardizedFileURL == canonicalTarget,
+               "Chained symlink must resolve all hops to target folder")
+    } else {
+        expect(false, "ChainedFolderLink entry missing from readDirectoryEntries")
+    }
+
+    if let aliasEntry = byName["AliasedFolder"] {
+        expect(aliasEntry.isSubfolder == true, "Finder alias to directory must be marked as navigable subfolder")
+        expect(aliasEntry.url.lastPathComponent == "AliasedFolder", "entry.url must preserve original Finder alias path")
+        expect(aliasEntry.navigationTargetURL.resolvingSymlinksInPath().standardizedFileURL == canonicalTarget,
+               "navigationTargetURL must resolve Finder alias to real target folder")
+        let nested = (try? FolderStackEngine.readDirectoryEntries(at: aliasEntry.navigationTargetURL, sortOrder: .name)) ?? []
+        expect(nested.contains { $0.url.lastPathComponent == "nested-doc.txt" },
+               "Traversing Finder-aliased subfolder must list its nested contents")
+    } else {
+        expect(false, "AliasedFolder entry missing from readDirectoryEntries")
+    }
+
+    if let brokenEntry = byName["BrokenLink"] {
+        expect(brokenEntry.isSubfolder == false, "Broken symlink must NOT be treated as a navigable subfolder")
+    } else {
+        expect(false, "BrokenLink entry missing from readDirectoryEntries")
+    }
+
+    if let fileSymEntry = byName["LinkedFile"] {
+        expect(fileSymEntry.isSubfolder == false, "Symlink to a regular file must NOT be treated as a subfolder")
+    } else {
+        expect(false, "LinkedFile entry missing from readDirectoryEntries")
+    }
+
+    if let appSymEntry = byName["LinkedApp"] {
+        expect(appSymEntry.isSubfolder == false, "Symlink to a .app package must NOT be treated as a subfolder")
+    } else {
+        expect(false, "LinkedApp entry missing from readDirectoryEntries")
+    }
+
+    // 5. Issue #12: Anti-loop depth guard
+    expect(FolderStackEngine.canDrillIntoSubfolder(currentDepth: 1) == true, "Depth 1 must allow subfolder drill-down")
+    expect(FolderStackEngine.canDrillIntoSubfolder(currentDepth: FolderStackEngine.maxNavigationDepth - 1) == true,
+           "Depth below maxNavigationDepth must allow drill-down")
+    expect(FolderStackEngine.canDrillIntoSubfolder(currentDepth: FolderStackEngine.maxNavigationDepth) == false,
+           "Depth reaching maxNavigationDepth must stop recursive symlink loops")
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -2003,6 +2155,7 @@ struct TestRunner {
         testIssue9ClickThroughAndNoShrinkingLoop()
         testV170PerDisplayDockPosition()
         testV180MenuBarPersistenceAndNotificationBadges()
+        testV190WindowCyclingAndFolderStackSymlinksAliases()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

@@ -323,108 +323,246 @@ enum DockBadgeLayoutMath {
 // MARK: - Individual Dock Tile View
 
 
-// MARK: - Window Cycling (fork addition)
+// MARK: - Window Cycling on Frontmost App Click (PR #13 · Direct / Homebrew Builds)
 //
-// Reproduces the native Dock behaviour where clicking the icon of the
-// already-frontmost app moves focus to that app's next window (including
-// windows on other desktops). Requires Accessibility permission; without
-// it this returns false and the click falls through to normal activation.
+// Reproduces the native Dock behaviour where clicking the icon of the already-frontmost app
+// cycles focus to that app's next window (including windows on other desktops or minimized).
+// Shift-click cycles backwards. Runs asynchronously on the serial AX queue with strict timeouts
+// and is gated off on Mac App Store / App Sandbox builds.
+
+enum WindowCyclerMath {
+    struct WindowCandidate: Equatable {
+        let index: Int
+        let stableKey: String
+        let tieBreaker: UInt
+    }
+
+    static func isCycleableWindow(role: String?, subrole: String?) -> Bool {
+        guard role == (kAXWindowRole as String) else { return false }
+        return subrole == nil
+            || subrole == (kAXStandardWindowSubrole as String)
+            || subrole == (kAXDialogSubrole as String)
+    }
+
+    static func stableKey(title: String?, position: CGPoint, size: CGSize) -> String {
+        let cleanTitle = title ?? ""
+        return String(format: "%@|%.0f|%.0f|%.0f|%.0f", cleanTitle, position.x, position.y, size.width, size.height)
+    }
+
+    /// Returns the indices of `candidates` ordered deterministically by `(stableKey, tieBreaker)`,
+    /// avoiding repeated AX IPC calls during sorting and preventing ping-ponging between identical frames.
+    static func sortedIndices(for candidates: [WindowCandidate]) -> [Int] {
+        candidates.sorted { lhs, rhs in
+            if lhs.stableKey != rhs.stableKey {
+                return lhs.stableKey < rhs.stableKey
+            }
+            if lhs.tieBreaker != rhs.tieBreaker {
+                return lhs.tieBreaker < rhs.tieBreaker
+            }
+            return lhs.index < rhs.index
+        }.map { $0.index }
+    }
+
+    static func nextTargetPosition(count: Int, currentPosition: Int?, reverse: Bool) -> Int? {
+        guard count >= 2 else { return nil }
+        let step = reverse ? -1 : 1
+        let nextPos: Int
+        if let current = currentPosition, current >= 0 && current < count {
+            nextPos = (current + step + count) % count
+            if nextPos == current { return nil }
+        } else {
+            nextPos = reverse ? (count - 1) : 0
+        }
+        return nextPos
+    }
+}
 
 enum WindowCycler {
-    /// Raises the next (or, with `reverse`, previous) window of `app`.
-    /// Returns true only when a different window was actually raised.
-    static func cycleWindows(of app: NSRunningApplication, reverse: Bool) -> Bool {
-        guard app.isActive, !app.isHidden, AXIsProcessTrusted() else { return false }
+    private static let maxInspectedWindows = 40
+    private static let totalTraversalBudgetSeconds: CFAbsoluteTime = 0.30
+    private static let generationLock = NSLock()
+    private static var latestGeneration: UInt64 = 0
 
-        let appElem = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(appElem, 0.3)
+    private static func nextGeneration() -> UInt64 {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        latestGeneration &+= 1
+        return latestGeneration
+    }
+
+    private static func isCurrentGeneration(_ gen: UInt64) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return latestGeneration == gen
+    }
+
+    /// Returns true if an async window-cycle attempt was scheduled on the serial AX queue;
+    /// if cycling does not raise another window (e.g. <2 windows or timeout) AND the app is still
+    /// the active non-hidden target for the latest click, `fallbackOnMain` runs on the main thread.
+    @discardableResult
+    static func cycleWindowsAsync(
+        of app: NSRunningApplication,
+        reverse: Bool,
+        fallbackOnMain: @escaping () -> Void
+    ) -> Bool {
+        guard app.isActive,
+              !app.isHidden,
+              !app.isTerminated,
+              LiveAppMenuIntrospector.isAccessibilityTrusted else {
+            return false
+        }
+
+        let pid = app.processIdentifier
+        guard pid > 0 else { return false }
+        let capturedGen = nextGeneration()
+
+        LiveAppMenuIntrospector.axQueue.async { [weak app] in
+            guard Self.isCurrentGeneration(capturedGen),
+                  let liveApp = NSRunningApplication(processIdentifier: pid),
+                  liveApp.isActive, !liveApp.isHidden, !liveApp.isTerminated else {
+                return
+            }
+            let cycled = Self.cycleWindowsSynchronously(pid: pid, reverse: reverse, generation: capturedGen)
+            if !cycled {
+                DispatchQueue.main.async {
+                    guard Self.isCurrentGeneration(capturedGen),
+                          let app = app,
+                          app.isActive, !app.isHidden, !app.isTerminated else {
+                        return
+                    }
+                    fallbackOnMain()
+                }
+            }
+        }
+        return true
+    }
+
+    private static func cycleWindowsSynchronously(pid: pid_t, reverse: Bool, generation: UInt64) -> Bool {
+        let deadline = CFAbsoluteTimeGetCurrent() + totalTraversalBudgetSeconds
+        let appElem = AXUIElementCreateApplication(pid)
+        LiveAppMenuIntrospector.applyTimeout(appElem, seconds: 0.15)
 
         var windowsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElem, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-              let allWindows = windowsRef as? [AXUIElement] else { return false }
+        let winErr = AXUIElementCopyAttributeValue(appElem, kAXWindowsAttribute as CFString, &windowsRef)
+        guard winErr == .success, let allWindows = windowsRef as? [AXUIElement] else {
+            return false
+        }
 
-        let windows = allWindows.filter { isCycleableWindow($0) }
-        guard windows.count >= 2 else { return false }
+        var cycleable: [AXUIElement] = []
+        var candidates: [WindowCyclerMath.WindowCandidate] = []
+        cycleable.reserveCapacity(min(allWindows.count, maxInspectedWindows))
+        candidates.reserveCapacity(min(allWindows.count, maxInspectedWindows))
 
-        // AXWindows order follows the window stack, which changes on every
-        // raise and would ping-pong between the two most recent windows.
-        // Sort by a stable key so repeated clicks walk every window.
-        let ordered = windows.sorted { stableKey($0) < stableKey($1) }
+        for win in allWindows.prefix(maxInspectedWindows) {
+            if !isCurrentGeneration(generation) || CFAbsoluteTimeGetCurrent() >= deadline {
+                return false
+            }
+            LiveAppMenuIntrospector.applyTimeout(win, seconds: 0.10)
+
+            let roleResult = stringAttribute(win, kAXRoleAttribute)
+            if roleResult.timedOut { return false }
+            let subroleResult = stringAttribute(win, kAXSubroleAttribute)
+            if subroleResult.timedOut { return false }
+
+            guard WindowCyclerMath.isCycleableWindow(role: roleResult.value, subrole: subroleResult.value) else {
+                continue
+            }
+
+            let titleResult = stringAttribute(win, kAXTitleAttribute)
+            if titleResult.timedOut { return false }
+
+            var pos = CGPoint.zero
+            var posRef: CFTypeRef?
+            let posErr = AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef)
+            if posErr == .cannotComplete { return false }
+            if posErr == .success, let posRef, CFGetTypeID(posRef) == AXValueGetTypeID() {
+                AXValueGetValue(unsafeBitCast(posRef, to: AXValue.self), .cgPoint, &pos)
+            }
+
+            var size = CGSize.zero
+            var sizeRef: CFTypeRef?
+            let sizeErr = AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef)
+            if sizeErr == .cannotComplete { return false }
+            if sizeErr == .success, let sizeRef, CFGetTypeID(sizeRef) == AXValueGetTypeID() {
+                AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &size)
+            }
+
+            let idx = cycleable.count
+            cycleable.append(win)
+            candidates.append(.init(
+                index: idx,
+                stableKey: WindowCyclerMath.stableKey(title: titleResult.value, position: pos, size: size),
+                tieBreaker: CFHash(win)
+            ))
+        }
+
+        guard cycleable.count >= 2,
+              isCurrentGeneration(generation),
+              CFAbsoluteTimeGetCurrent() < deadline else {
+            return false
+        }
+
+        let orderedIndices = WindowCyclerMath.sortedIndices(for: candidates)
+        let ordered = orderedIndices.map { cycleable[$0] }
 
         let current = focusedWindow(of: appElem)
-        let currentIndex = current.flatMap { cur in ordered.firstIndex { CFEqual($0, cur) } }
-        let step = reverse ? -1 : 1
-        let nextIndex: Int
-        if let currentIndex {
-            nextIndex = (currentIndex + step + ordered.count) % ordered.count
-        } else {
-            nextIndex = reverse ? ordered.count - 1 : 0
+        let currentPos = current.flatMap { cur in ordered.firstIndex { CFEqual($0, cur) } }
+        guard let nextPos = WindowCyclerMath.nextTargetPosition(
+            count: ordered.count,
+            currentPosition: currentPos,
+            reverse: reverse
+        ) else {
+            return false
         }
-        let target = ordered[nextIndex]
+
+        let target = ordered[nextPos]
         if let current, CFEqual(target, current) { return false }
 
-        AXUIElementSetMessagingTimeout(target, 0.3)
+        guard isCurrentGeneration(generation),
+              CFAbsoluteTimeGetCurrent() < deadline,
+              let liveApp = NSRunningApplication(processIdentifier: pid),
+              liveApp.isActive, !liveApp.isHidden, !liveApp.isTerminated else {
+            return false
+        }
+
+        LiveAppMenuIntrospector.applyTimeout(target, seconds: 0.15)
         if boolAttribute(target, kAXMinimizedAttribute) == true {
-            AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            let unminErr = AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            if unminErr != .success {
+                return false
+            }
         }
-        var raised = AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success
-        if AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue) == .success {
-            raised = true
-        }
-        if AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
-            raised = true
-        }
-        return raised
+        let didRaise = AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success
+        _ = AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        let didFocus = AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        return didRaise || didFocus
     }
 
     private static func focusedWindow(of appElem: AXUIElement) -> AXUIElement? {
         for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             var ref: CFTypeRef?
             if AXUIElementCopyAttributeValue(appElem, attr as CFString, &ref) == .success,
-               let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() {
-                return unsafeBitCast(ref, to: AXUIElement.self)
+               let elem = LiveAppMenuIntrospector.asAXElement(ref) {
+                return elem
             }
         }
         return nil
     }
 
-    private static func isCycleableWindow(_ win: AXUIElement) -> Bool {
-        guard stringAttribute(win, kAXRoleAttribute) == (kAXWindowRole as String) else { return false }
-        // Standard windows plus dialogs; sheets, drawers and other
-        // auxiliary windows are not separate stops in native Dock cycling.
-        let subrole = stringAttribute(win, kAXSubroleAttribute)
-        return subrole == nil
-            || subrole == (kAXStandardWindowSubrole as String)
-            || subrole == (kAXDialogSubrole as String)
-    }
-
-    private static func stableKey(_ win: AXUIElement) -> String {
-        let title = stringAttribute(win, kAXTitleAttribute) ?? ""
-        var posRef: CFTypeRef?
-        var pos = CGPoint.zero
-        if AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef) == .success,
-           let posRef, CFGetTypeID(posRef) == AXValueGetTypeID() {
-            AXValueGetValue(unsafeBitCast(posRef, to: AXValue.self), .cgPoint, &pos)
-        }
-        var sizeRef: CFTypeRef?
-        var size = CGSize.zero
-        if AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef) == .success,
-           let sizeRef, CFGetTypeID(sizeRef) == AXValueGetTypeID() {
-            AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &size)
-        }
-        return String(format: "%@|%.0f|%.0f|%.0f|%.0f", title, pos.x, pos.y, size.width, size.height)
-    }
-
-    private static func stringAttribute(_ elem: AXUIElement, _ attr: String) -> String? {
+    private static func stringAttribute(_ elem: AXUIElement, _ attr: String) -> (value: String?, timedOut: Bool) {
         var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(elem, attr as CFString, &ref) == .success else { return nil }
-        return ref as? String
+        let err = AXUIElementCopyAttributeValue(elem, attr as CFString, &ref)
+        if err == .cannotComplete {
+            return (nil, true)
+        }
+        guard err == .success else { return (nil, false) }
+        return (ref as? String, false)
     }
 
     private static func boolAttribute(_ elem: AXUIElement, _ attr: String) -> Bool? {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(elem, attr as CFString, &ref) == .success else { return nil }
-        return ref as? Bool
+        return (ref as? NSNumber)?.boolValue
     }
 }
 
@@ -797,55 +935,62 @@ final class DockTileView: NSView {
 
         case .application(let bundleID, let url):
             let running = DockModelReader.findRunningApplication(bundleID: bundleID, url: url)
-            // Native Dock parity (fork): clicking the frontmost app's icon
-            // cycles to its next window; Shift-click cycles backwards.
-            if let running, cleanMods.isSubset(of: [.shift]),
-               WindowCycler.cycleWindows(of: running, reverse: cleanMods.contains(.shift)) {
-                return
-            }
-            let action = DockLayoutMath.planApplicationClick(
-                plistURL: url,
-                runningBundleURL: running?.bundleURL,
-                isRunning: running != nil,
-                isActive: running?.isActive ?? false,
-                isHidden: running?.isHidden ?? false,
-                modifiers: cleanMods
-            )
+            let performStandardClick = { [weak running] in
+                let action = DockLayoutMath.planApplicationClick(
+                    plistURL: url,
+                    runningBundleURL: running?.bundleURL,
+                    isRunning: running != nil,
+                    isActive: running?.isActive ?? false,
+                    isHidden: running?.isHidden ?? false,
+                    modifiers: cleanMods
+                )
 
-            switch action {
-            case .revealInFinder(let targetURL):
-                NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+                switch action {
+                case .revealInFinder(let targetURL):
+                    NSWorkspace.shared.activateFileViewerSelecting([targetURL])
 
-            case .hideRunningApp:
-                running?.hide()
+                case .hideRunningApp:
+                    running?.hide()
 
-            case .reopenAndActivate(let targetURL, let unhideFirst, let hidesOthers):
-                if unhideFirst {
-                    running?.unhide()
-                }
-                // Always route through LaunchServices (`openApplication`) with `createsNewApplicationInstance = false`
-                // rather than bare `NSRunningApplication.activate()`:
-                // 1) Sends `kAEReopenApplication` ('rapp') so apps that are running with closed (⌘W) or
-                //    minimized (⌘M) windows reopen/deminiaturize their window just like Apple's native Dock.
-                // 2) Grants full WindowServer foreground handoff from a `.nonactivatingPanel` LSUIElement on
-                //    macOS 14+, where cooperative `running.activate()` silently fails to unhide/foreground.
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                config.createsNewApplicationInstance = false
-                config.hidesOthers = hidesOthers
-                NSWorkspace.shared.openApplication(at: targetURL, configuration: config) { [weak running] _, err in
-                    guard err != nil else { return }
-                    DispatchQueue.main.async {
-                        if let running = running, !running.isTerminated {
-                            running.unhide()
-                            _ = running.activate(options: [.activateAllWindows])
-                        } else if !FileManager.default.fileExists(atPath: url.path) {
-                            DockModelReader.shared.reloadPlistCache()
-                            MultiScreenController.shared.refreshAll(forceLayout: true)
+                case .reopenAndActivate(let targetURL, let unhideFirst, let hidesOthers):
+                    if unhideFirst {
+                        running?.unhide()
+                    }
+                    // Always route through LaunchServices (`openApplication`) with `createsNewApplicationInstance = false`
+                    // rather than bare `NSRunningApplication.activate()`:
+                    // 1) Sends `kAEReopenApplication` ('rapp') so apps that are running with closed (⌘W) or
+                    //    minimized (⌘M) windows reopen/deminiaturize their window just like Apple's native Dock.
+                    // 2) Grants full WindowServer foreground handoff from a `.nonactivatingPanel` LSUIElement on
+                    //    macOS 14+, where cooperative `running.activate()` silently fails to unhide/foreground.
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = true
+                    config.createsNewApplicationInstance = false
+                    config.hidesOthers = hidesOthers
+                    NSWorkspace.shared.openApplication(at: targetURL, configuration: config) { [weak running] _, err in
+                        guard err != nil else { return }
+                        DispatchQueue.main.async {
+                            if let running = running, !running.isTerminated {
+                                running.unhide()
+                                _ = running.activate(options: [.activateAllWindows])
+                            } else if !FileManager.default.fileExists(atPath: url.path) {
+                                DockModelReader.shared.reloadPlistCache()
+                                MultiScreenController.shared.refreshAll(forceLayout: true)
+                            }
                         }
                     }
                 }
             }
+
+            // Clicking the already-frontmost app cycles to its next window; Shift-click cycles backwards.
+            if let running, cleanMods.isSubset(of: [.shift]),
+               WindowCycler.cycleWindowsAsync(
+                   of: running,
+                   reverse: cleanMods.contains(.shift),
+                   fallbackOnMain: performStandardClick
+               ) {
+                return
+            }
+            performStandardClick()
 
         case .directoryOrFile(let url, let isDir, let stackCfg):
             if cleanMods.contains(.command) {
@@ -872,19 +1017,26 @@ final class DockTileView: NSView {
             finderApp.hide()
             return
         }
+        let performStandardFinderOpen = {
+            if finderApp?.isHidden == true {
+                finderApp?.unhide()
+            }
+            let finderURL = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.createsNewApplicationInstance = false
+            config.hidesOthers = cleanMods.contains(.option)
+            NSWorkspace.shared.openApplication(at: finderURL, configuration: config, completionHandler: nil)
+        }
         if let finderApp, cleanMods.isSubset(of: [.shift]),
-           WindowCycler.cycleWindows(of: finderApp, reverse: cleanMods.contains(.shift)) {
+           WindowCycler.cycleWindowsAsync(
+               of: finderApp,
+               reverse: cleanMods.contains(.shift),
+               fallbackOnMain: performStandardFinderOpen
+           ) {
             return
         }
-        if finderApp?.isHidden == true {
-            finderApp?.unhide()
-        }
-        let finderURL = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
-        config.createsNewApplicationInstance = false
-        config.hidesOthers = cleanMods.contains(.option)
-        NSWorkspace.shared.openApplication(at: finderURL, configuration: config, completionHandler: nil)
+        performStandardFinderOpen()
     }
 
     private func openTrash() {

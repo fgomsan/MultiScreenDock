@@ -8,16 +8,44 @@ struct FolderStackEntry: Equatable {
     let url: URL
     let displayName: String
     let isSubfolder: Bool
+    let resolvedFolderURL: URL?
     let dateAdded: Date
     let dateModified: Date
     let dateCreated: Date
     let kindDescription: String
     let fileSize: Int64?
+
+    var navigationTargetURL: URL {
+        resolvedFolderURL ?? url
+    }
+
+    init(
+        url: URL,
+        displayName: String,
+        isSubfolder: Bool,
+        resolvedFolderURL: URL? = nil,
+        dateAdded: Date,
+        dateModified: Date,
+        dateCreated: Date,
+        kindDescription: String,
+        fileSize: Int64?
+    ) {
+        self.url = url
+        self.displayName = displayName
+        self.isSubfolder = isSubfolder
+        self.resolvedFolderURL = resolvedFolderURL
+        self.dateAdded = dateAdded
+        self.dateModified = dateModified
+        self.dateCreated = dateCreated
+        self.kindDescription = kindDescription
+        self.fileSize = fileSize
+    }
 }
 
 enum FolderStackEngine {
     static let maxFanVisibleItems = 8
     static let maxPopoverRenderedItems = 200
+    static let maxNavigationDepth = 16
 
     static func sortEntries(_ entries: [FolderStackEntry], by order: DockStackSortOrder) -> [FolderStackEntry] {
         entries.sorted { a, b in
@@ -126,11 +154,56 @@ enum FolderStackEngine {
         }
     }
 
+    /// Resolves whether `url` represents a navigable subfolder — including UNIX symlinks (`ln -s`)
+    /// and Finder aliases pointing to a readable, non-package directory — without triggering UI or
+    /// mounting unmounted network volumes (`[.withoutUI, .withoutMounting]`).
+    static func resolveNavigableSubfolderURL(
+        for url: URL,
+        resourceValues vals: URLResourceValues? = nil
+    ) -> URL? {
+        let info = vals ?? (try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey]))
+        let isSymlink = info?.isSymbolicLink ?? false
+        let isAlias = info?.isAliasFile ?? false
+
+        if !isSymlink && !isAlias {
+            let isDir = info?.isDirectory ?? false
+            let isPkg = info?.isPackage ?? false
+            return (isDir && !isPkg) ? url : nil
+        }
+
+        // Resolve both UNIX symlinks and Finder alias files through URL(resolvingAliasFileAt:options:)
+        // with [.withoutUI, .withoutMounting] so automount/network targets never trigger mounts or dialogs.
+        guard let resolvedTarget = try? URL(
+            resolvingAliasFileAt: url,
+            options: [.withoutUI, .withoutMounting]
+        ) else {
+            return nil
+        }
+        let resolved = resolvedTarget.standardizedFileURL
+
+        guard resolved.isFileURL else { return nil }
+        var isDirObj: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirObj),
+              isDirObj.boolValue,
+              FileManager.default.isReadableFile(atPath: resolved.path) else {
+            return nil
+        }
+        let targetVals = try? resolved.resourceValues(forKeys: [.isPackageKey])
+        guard targetVals?.isPackage != true else { return nil }
+        return resolved
+    }
+
+    static func canDrillIntoSubfolder(currentDepth: Int, maxDepth: Int = maxNavigationDepth) -> Bool {
+        currentDepth < maxDepth
+    }
+
     static func readDirectoryEntries(at folderURL: URL, sortOrder: DockStackSortOrder) throws -> [FolderStackEntry] {
         let keys: [URLResourceKey] = [
             .localizedNameKey,
             .isDirectoryKey,
             .isPackageKey,
+            .isSymbolicLinkKey,
+            .isAliasFileKey,
             .isHiddenKey,
             .addedToDirectoryDateKey,
             .contentModificationDateKey,
@@ -153,8 +226,8 @@ enum FolderStackEngine {
             let vals = try? u.resourceValues(forKeys: Set(keys))
             if vals?.isHidden == true { continue }
 
-            let isDir = vals?.isDirectory ?? false
-            let isPkg = vals?.isPackage ?? false
+            let resolvedSubfolder = resolveNavigableSubfolderURL(for: u, resourceValues: vals)
+            let isSubfolder = (resolvedSubfolder != nil)
             let displayName = vals?.localizedName ?? name
             let modDate = vals?.contentModificationDate ?? .distantPast
             let createDate = vals?.creationDate ?? modDate
@@ -165,7 +238,8 @@ enum FolderStackEngine {
             entries.append(FolderStackEntry(
                 url: u,
                 displayName: displayName,
-                isSubfolder: isDir && !isPkg,
+                isSubfolder: isSubfolder,
+                resolvedFolderURL: (resolvedSubfolder != u) ? resolvedSubfolder : nil,
                 dateAdded: addedDate,
                 dateModified: modDate,
                 dateCreated: createDate,
@@ -1334,9 +1408,11 @@ final class FolderStackController {
             return
         }
 
-        if entry.isSubfolder && !clean.contains(.option) {
-            // Drill into subfolder inside the popover (⌥-click opens the subfolder directly in Finder)
-            navigationStack.append((url: entry.url, title: entry.displayName))
+        if entry.isSubfolder && !clean.contains(.option),
+           FolderStackEngine.canDrillIntoSubfolder(currentDepth: navigationStack.count) {
+            // Drill into subfolder (including resolved symlink/Finder alias targets) inside the popover;
+            // ⌥-click or hitting maxNavigationDepth opens the folder directly in Finder.
+            navigationStack.append((url: entry.navigationTargetURL, title: entry.displayName))
             renderCurrentFolder(animated: false)
             return
         }
@@ -1344,7 +1420,7 @@ final class FolderStackController {
         dismiss(animated: true)
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
-        NSWorkspace.shared.open(entry.url, configuration: config, completionHandler: nil)
+        NSWorkspace.shared.open(entry.isSubfolder ? entry.navigationTargetURL : entry.url, configuration: config, completionHandler: nil)
     }
 
     @objc private func navigateBackInStack() {

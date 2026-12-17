@@ -322,6 +322,112 @@ enum DockBadgeLayoutMath {
 
 // MARK: - Individual Dock Tile View
 
+
+// MARK: - Window Cycling (fork addition)
+//
+// Reproduces the native Dock behaviour where clicking the icon of the
+// already-frontmost app moves focus to that app's next window (including
+// windows on other desktops). Requires Accessibility permission; without
+// it this returns false and the click falls through to normal activation.
+
+enum WindowCycler {
+    /// Raises the next (or, with `reverse`, previous) window of `app`.
+    /// Returns true only when a different window was actually raised.
+    static func cycleWindows(of app: NSRunningApplication, reverse: Bool) -> Bool {
+        guard app.isActive, !app.isHidden, AXIsProcessTrusted() else { return false }
+
+        let appElem = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElem, 0.3)
+
+        var windowsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElem, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let allWindows = windowsRef as? [AXUIElement] else { return false }
+
+        let windows = allWindows.filter { isCycleableWindow($0) }
+        guard windows.count >= 2 else { return false }
+
+        // AXWindows order follows the window stack, which changes on every
+        // raise and would ping-pong between the two most recent windows.
+        // Sort by a stable key so repeated clicks walk every window.
+        let ordered = windows.sorted { stableKey($0) < stableKey($1) }
+
+        let current = focusedWindow(of: appElem)
+        let currentIndex = current.flatMap { cur in ordered.firstIndex { CFEqual($0, cur) } }
+        let step = reverse ? -1 : 1
+        let nextIndex: Int
+        if let currentIndex {
+            nextIndex = (currentIndex + step + ordered.count) % ordered.count
+        } else {
+            nextIndex = reverse ? ordered.count - 1 : 0
+        }
+        let target = ordered[nextIndex]
+        if let current, CFEqual(target, current) { return false }
+
+        AXUIElementSetMessagingTimeout(target, 0.3)
+        if boolAttribute(target, kAXMinimizedAttribute) == true {
+            AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        var raised = AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success
+        if AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue) == .success {
+            raised = true
+        }
+        if AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+            raised = true
+        }
+        return raised
+    }
+
+    private static func focusedWindow(of appElem: AXUIElement) -> AXUIElement? {
+        for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var ref: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElem, attr as CFString, &ref) == .success,
+               let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() {
+                return unsafeBitCast(ref, to: AXUIElement.self)
+            }
+        }
+        return nil
+    }
+
+    private static func isCycleableWindow(_ win: AXUIElement) -> Bool {
+        guard stringAttribute(win, kAXRoleAttribute) == (kAXWindowRole as String) else { return false }
+        // Standard windows plus dialogs; sheets, drawers and other
+        // auxiliary windows are not separate stops in native Dock cycling.
+        let subrole = stringAttribute(win, kAXSubroleAttribute)
+        return subrole == nil
+            || subrole == (kAXStandardWindowSubrole as String)
+            || subrole == (kAXDialogSubrole as String)
+    }
+
+    private static func stableKey(_ win: AXUIElement) -> String {
+        let title = stringAttribute(win, kAXTitleAttribute) ?? ""
+        var posRef: CFTypeRef?
+        var pos = CGPoint.zero
+        if AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef) == .success,
+           let posRef, CFGetTypeID(posRef) == AXValueGetTypeID() {
+            AXValueGetValue(unsafeBitCast(posRef, to: AXValue.self), .cgPoint, &pos)
+        }
+        var sizeRef: CFTypeRef?
+        var size = CGSize.zero
+        if AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef) == .success,
+           let sizeRef, CFGetTypeID(sizeRef) == AXValueGetTypeID() {
+            AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &size)
+        }
+        return String(format: "%@|%.0f|%.0f|%.0f|%.0f", title, pos.x, pos.y, size.width, size.height)
+    }
+
+    private static func stringAttribute(_ elem: AXUIElement, _ attr: String) -> String? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(elem, attr as CFString, &ref) == .success else { return nil }
+        return ref as? String
+    }
+
+    private static func boolAttribute(_ elem: AXUIElement, _ attr: String) -> Bool? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(elem, attr as CFString, &ref) == .success else { return nil }
+        return ref as? Bool
+    }
+}
+
 final class DockTileView: NSView {
     private(set) var item: DockItem
     private let iconSize: CGFloat
@@ -691,6 +797,12 @@ final class DockTileView: NSView {
 
         case .application(let bundleID, let url):
             let running = DockModelReader.findRunningApplication(bundleID: bundleID, url: url)
+            // Native Dock parity (fork): clicking the frontmost app's icon
+            // cycles to its next window; Shift-click cycles backwards.
+            if let running, cleanMods.isSubset(of: [.shift]),
+               WindowCycler.cycleWindows(of: running, reverse: cleanMods.contains(.shift)) {
+                return
+            }
             let action = DockLayoutMath.planApplicationClick(
                 plistURL: url,
                 runningBundleURL: running?.bundleURL,
@@ -758,6 +870,10 @@ final class DockTileView: NSView {
         let finderApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
         if let finderApp = finderApp, finderApp.isActive && !finderApp.isHidden && cleanMods.contains(.option) {
             finderApp.hide()
+            return
+        }
+        if let finderApp, cleanMods.isSubset(of: [.shift]),
+           WindowCycler.cycleWindows(of: finderApp, reverse: cleanMods.contains(.shift)) {
             return
         }
         if finderApp?.isHidden == true {

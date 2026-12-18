@@ -1,7 +1,7 @@
 # Official Homebrew Cask for MultiScreenDock (Apple Developer ID signed & notarized).
 cask "multiscreendock" do
-  version "1.9.0"
-  sha256 "e1018983a6e70a7f14ad6bde7d1db29e3deca63538d2b4102c699525939ee389"
+  version "1.10.0"
+  sha256 "1cd0c212b8bcc3676c99df433e7319bc765aefcfb4ef845a4b0768f449993a72"
 
   url "https://github.com/fgomsan/MultiScreenDock/releases/download/v#{version}/MultiScreenDock-v#{version}-macOS.zip"
   name "MultiScreenDock"

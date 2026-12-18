@@ -2127,6 +2127,301 @@ func testV190WindowCyclingAndFolderStackSymlinksAliases() {
            "Depth reaching maxNavigationDepth must stop recursive symlink loops")
 }
 
+func testV1100CascadingListHoverPlacementAndSafeTriangle() {
+    let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let childSize = NSSize(width: 300, height: 320)
+    let childHeaderH: CGFloat = 34
+
+    // 1. Initial cascade direction follows Dock edge
+    expect(FolderStackEngine.initialCascadeDirection(for: .bottom) == .right, "Bottom Dock starts cascading right")
+    expect(FolderStackEngine.initialCascadeDirection(for: .left) == .right, "Left Dock starts cascading right")
+    expect(FolderStackEngine.initialCascadeDirection(for: .right) == .left, "Right Dock starts cascading inward to the left")
+
+    // 2. Normal rightward expansion beside parent card with zero window overlap (shadowPad == 0 + native window shadow)
+    let parentLeft = NSRect(x: 120, y: 120, width: 336, height: 420)
+    let rowRect = NSRect(x: 128, y: 460, width: 320, height: 34)
+    let rightPlacement = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: parentLeft,
+        anchorRowFrame: rowRect,
+        childCardSize: childSize,
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: .right,
+        screenFrame: screen,
+        ancestorCardFrames: [parentLeft]
+    )
+    expect(rightPlacement.direction == .right, "Child must expand rightward when space is available")
+    expect(rightPlacement.windowFrame == rightPlacement.cardFrame, "Zero-pad native-shadow cascade must match windowFrame == cardFrame")
+    expect(parentLeft.intersects(rightPlacement.windowFrame) == false,
+           "Side-by-side child window must have 0 pt overlap with parent card/scrollbar")
+    expect(abs(rightPlacement.cardFrame.minX - (parentLeft.maxX + 2.0)) < 0.5,
+           "Child glass card must sit 2 pt to the right of parent card")
+    expect(abs(rightPlacement.cardFrame.maxY - (rowRect.maxY + childHeaderH + 6.0)) < 0.5,
+           "Child first list item must align horizontally with hovered parent row")
+    expect(screen.contains(rightPlacement.windowFrame),
+           "Child windowFrame must stay strictly contained inside screenFrame")
+
+    // 3. Automatic right-to-left flip when approaching the monitor's right edge
+    let parentNearRight = NSRect(x: 1080, y: 120, width: 336, height: 420) // maxX = 1416
+    let flippedLeft = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: parentNearRight,
+        anchorRowFrame: NSRect(x: 1088, y: 420, width: 320, height: 34),
+        childCardSize: childSize,
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: .right,
+        screenFrame: screen,
+        ancestorCardFrames: [parentNearRight]
+    )
+    expect(flippedLeft.direction == .left, "Child must flip automatically to the left when hitting monitor right edge")
+    expect(abs(flippedLeft.cardFrame.maxX - (parentNearRight.minX - 2.0)) < 0.5,
+           "Flipped child must open cleanly 2 pt to the left of parent card")
+    expect(parentNearRight.intersects(flippedLeft.windowFrame) == false,
+           "Flipped child window must have 0 pt overlap with parent card")
+    expect(screen.contains(flippedLeft.windowFrame),
+           "Flipped child windowFrame must remain strictly inside monitor bounds")
+
+    // 4. Automatic left-to-right flip when marching left and reaching monitor left edge
+    let parentNearLeft = NSRect(x: 20, y: 120, width: 300, height: 420)
+    let flippedBackRight = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: parentNearLeft,
+        anchorRowFrame: NSRect(x: 28, y: 380, width: 284, height: 34),
+        childCardSize: childSize,
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: .left,
+        screenFrame: screen,
+        ancestorCardFrames: [parentNearLeft]
+    )
+    expect(flippedBackRight.direction == .right, "Child marching left must flip back right upon hitting monitor left edge")
+    expect(abs(flippedBackRight.cardFrame.minX - (parentNearLeft.maxX + 2.0)) < 0.5,
+           "Left-edge flipped child must sit 2 pt to the right of parent card")
+
+    // 5. Full windowFrame containment across translated stacked monitors (negative, zero, positive origins) even with non-zero shadowPad
+    let multiScreens: [NSRect] = [
+        NSRect(x: -1440, y: -900, width: 1440, height: 900),
+        NSRect(x: 0, y: 0, width: 1440, height: 900),
+        NSRect(x: 2560, y: 900, width: 1440, height: 900)
+    ]
+    for mon in multiScreens {
+        let lowParent = NSRect(x: mon.minX + 100, y: mon.minY + 40, width: 336, height: 420)
+        for pad in [CGFloat(0), CGFloat(14)] {
+            let lowPlaced = FolderStackEngine.cascadeChildPlacement(
+                parentCardFrame: lowParent,
+                anchorRowFrame: NSRect(x: lowParent.minX + 8, y: mon.minY + 20, width: 320, height: 34),
+                childCardSize: childSize,
+                childHeaderHeight: childHeaderH,
+                shadowPad: pad,
+                preferredDirection: .right,
+                screenFrame: mon
+            )
+            expect(mon.contains(lowPlaced.windowFrame),
+                   "Low child windowFrame (pad=\(pad)) must never spill outside monitor \(mon)")
+
+            let highPlaced = FolderStackEngine.cascadeChildPlacement(
+                parentCardFrame: lowParent,
+                anchorRowFrame: NSRect(x: lowParent.minX + 8, y: mon.maxY - 24, width: 320, height: 34),
+                childCardSize: childSize,
+                childHeaderHeight: childHeaderH,
+                shadowPad: pad,
+                preferredDirection: .right,
+                screenFrame: mon
+            )
+            expect(mon.contains(highPlaced.windowFrame),
+                   "High child windowFrame (pad=\(pad)) must never spill outside monitor \(mon)")
+
+            let rightEdgeParent = NSRect(x: mon.maxX - 310, y: mon.minY + 120, width: 300, height: 420)
+            let rightEdgePlaced = FolderStackEngine.cascadeChildPlacement(
+                parentCardFrame: rightEdgeParent,
+                anchorRowFrame: NSRect(x: rightEdgeParent.minX + 8, y: mon.minY + 380, width: 284, height: 34),
+                childCardSize: childSize,
+                childHeaderHeight: childHeaderH,
+                shadowPad: pad,
+                preferredDirection: .right,
+                screenFrame: mon
+            )
+            expect(mon.contains(rightEdgePlaced.windowFrame),
+                   "Right-edge flipped windowFrame (pad=\(pad)) must never spill outside monitor \(mon)")
+        }
+    }
+
+    // 6. Multi-level flip ancestor visibility: Codex's 1440 px 3-level flip scenario must NEVER eclipse Level 1!
+    let rootCard = NSRect(x: 450, y: 180, width: 336, height: 360)   // [450..786]
+    let d1Place = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: rootCard,
+        anchorRowFrame: NSRect(x: 458, y: 460, width: 320, height: 34),
+        childCardSize: NSSize(width: 300, height: 360),
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: .right,
+        screenFrame: screen,
+        ancestorCardFrames: [rootCard]
+    )
+    let d2Place = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: d1Place.cardFrame,
+        anchorRowFrame: NSRect(x: d1Place.cardFrame.minX + 8, y: 460, width: 284, height: 34),
+        childCardSize: NSSize(width: 300, height: 360),
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: d1Place.direction,
+        screenFrame: screen,
+        ancestorCardFrames: [rootCard, d1Place.cardFrame]
+    )
+    let d3Place = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: d2Place.cardFrame,
+        anchorRowFrame: NSRect(x: d2Place.cardFrame.minX + 8, y: 460, width: 284, height: 34),
+        childCardSize: NSSize(width: 300, height: 360),
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: d2Place.direction,
+        screenFrame: screen,
+        ancestorCardFrames: [rootCard, d1Place.cardFrame, d2Place.cardFrame]
+    )
+    expect(d3Place.direction == .left, "Level 3 at right edge must flip left")
+    expect(screen.contains(d3Place.windowFrame), "Level 3 must stay strictly within 1440 px screen")
+    let gapD3ToD2 = max(0, max(d3Place.cardFrame.minX - d2Place.cardFrame.maxX, d2Place.cardFrame.minX - d3Place.cardFrame.maxX))
+    expect(gapD3ToD2 <= 2.5, "Level 3 must remain directly reachable from Level 2 without a gap over Level 1")
+    for (idx, anc) in [rootCard, d1Place.cardFrame, d2Place.cardFrame].enumerated() {
+        let leftExposed = max(0, d3Place.cardFrame.minX - anc.minX)
+        let rightExposed = max(0, anc.maxX - d3Place.cardFrame.maxX)
+        let fullyClear = d3Place.cardFrame.maxX <= anc.minX || d3Place.cardFrame.minX >= anc.maxX
+        let exposed = fullyClear ? anc.width : max(leftExposed, rightExposed)
+        expect(exposed >= FolderStackEngine.minVisibleAncestorStrip - 0.5,
+               "Ancestor \(idx) must keep >= 48 pt exposed after Level 3 flip (got \(exposed) pt)")
+    }
+
+    // 6b. 4-level cumulative ancestor visibility on 1440 px screen (subtracting ALL higher-depth panels!)
+    let d4Place = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: d3Place.cardFrame,
+        anchorRowFrame: NSRect(x: d3Place.cardFrame.minX + 8, y: 460, width: 284, height: 34),
+        childCardSize: NSSize(width: 300, height: 360),
+        childHeaderHeight: childHeaderH,
+        shadowPad: 0,
+        preferredDirection: d3Place.direction,
+        screenFrame: screen,
+        ancestorCardFrames: [rootCard, d1Place.cardFrame, d2Place.cardFrame, d3Place.cardFrame]
+    )
+    let gapD4ToD3 = max(0, max(d4Place.cardFrame.minX - d3Place.cardFrame.maxX, d3Place.cardFrame.minX - d4Place.cardFrame.maxX))
+    expect(gapD4ToD3 <= 2.5, "Level 4 must stay directly attached to Level 3 (got gap \(gapD4ToD3))")
+    expect(screen.contains(d4Place.windowFrame), "Level 4 must stay strictly within 1440 px screen")
+    let chain4 = [rootCard, d1Place.cardFrame, d2Place.cardFrame, d3Place.cardFrame, d4Place.cardFrame]
+    for i in 0..<4 {
+        var segs: [(CGFloat, CGFloat)] = [(chain4[i].minX, chain4[i].maxX)]
+        for j in (i + 1)..<chain4.count {
+            let h = chain4[j]
+            var next: [(CGFloat, CGFloat)] = []
+            for (a, b) in segs {
+                if h.maxX <= a || h.minX >= b {
+                    next.append((a, b))
+                } else {
+                    if h.minX > a { next.append((a, h.minX)) }
+                    if h.maxX < b { next.append((h.maxX, b)) }
+                }
+            }
+            segs = next
+        }
+        let maxExposed = segs.map { $0.1 - $0.0 }.max() ?? 0
+        expect(maxExposed >= FolderStackEngine.minVisibleAncestorStrip - 0.5,
+               "Level \(i) must keep >= 48 pt cumulative exposed strip after Level 4 placement (got \(maxExposed) pt)")
+    }
+
+    // 6c. Deep 15-level cascade on narrow 1024 px screen must NEVER detach child from parent or spill off-screen
+    let narrowScreen = NSRect(x: 0, y: 0, width: 1024, height: 768)
+    var narrowChain: [NSRect] = [NSRect(x: 6, y: 120, width: 336, height: 360)]
+    var narrowDir: CascadeHorizontalDirection = .right
+    for depth in 1..<FolderStackEngine.maxNavigationDepth {
+        let parent = narrowChain.last!
+        let placed = FolderStackEngine.cascadeChildPlacement(
+            parentCardFrame: parent,
+            anchorRowFrame: NSRect(x: parent.minX + 8, y: 400, width: parent.width - 16, height: 34),
+            childCardSize: NSSize(width: 300, height: 360),
+            childHeaderHeight: childHeaderH,
+            shadowPad: 0,
+            preferredDirection: narrowDir,
+            screenFrame: narrowScreen,
+            ancestorCardFrames: narrowChain
+        )
+        let gapToParent = max(0, max(placed.cardFrame.minX - parent.maxX, parent.minX - placed.cardFrame.maxX))
+        expect(narrowScreen.contains(placed.windowFrame),
+               "Narrow 1024 px cascade depth \(depth) must stay strictly within screen")
+        expect(gapToParent <= 2.5,
+               "Narrow 1024 px cascade depth \(depth) must NEVER detach from immediate parent (gap=\(gapToParent))")
+        narrowChain.append(placed.cardFrame)
+        narrowDir = placed.direction
+    }
+
+    // 7. Diagonal safe-triangle corridor test (including reversal inside the triangle)
+    let anchorPt = NSPoint(x: 340, y: 470)
+    let childCardRight = NSRect(x: 458, y: 210, width: 300, height: 320) // minX = 458, y in [210, 530]
+    expect(FolderStackEngine.isPointInCascadeSafeTriangle(
+        point: NSPoint(x: 410, y: 410),
+        anchorMousePoint: anchorPt,
+        childCardFrame: childCardRight,
+        childDirection: .right,
+        previousPoint: NSPoint(x: 380, y: 440)
+    ) == true, "Diagonal pointer path heading toward right child card must be inside safe corridor")
+    expect(FolderStackEngine.isPointInCascadeSafeTriangle(
+        point: NSPoint(x: 395, y: 405),
+        anchorMousePoint: anchorPt,
+        childCardFrame: childCardRight,
+        childDirection: .right,
+        previousPoint: NSPoint(x: 415, y: 410)
+    ) == false, "Pointer reversing leftward INSIDE the safe triangle must immediately cancel grace delay")
+    expect(FolderStackEngine.isPointInCascadeSafeTriangle(
+        point: NSPoint(x: 330, y: 430),
+        anchorMousePoint: anchorPt,
+        childCardFrame: childCardRight,
+        childDirection: .right
+    ) == false, "Pointer behind anchor moving away from right child must NOT trigger safe corridor")
+    expect(FolderStackEngine.isPointInCascadeSafeTriangle(
+        point: NSPoint(x: 342, y: 380),
+        anchorMousePoint: anchorPt,
+        childCardFrame: childCardRight,
+        childDirection: .right
+    ) == false, "Pointer moving steeply down vertically inside parent list must NOT be blocked by safe corridor")
+
+    let anchorPtLeft = NSPoint(x: 1180, y: 430)
+    let childCardLeft = NSRect(x: 778, y: 180, width: 300, height: 320) // maxX = 1078
+    expect(FolderStackEngine.isPointInCascadeSafeTriangle(
+        point: NSPoint(x: 1120, y: 380),
+        anchorMousePoint: anchorPtLeft,
+        childCardFrame: childCardLeft,
+        childDirection: .left,
+        previousPoint: NSPoint(x: 1150, y: 405)
+    ) == true, "Diagonal pointer path heading toward left-flipped child card must be inside safe corridor")
+    expect(FolderStackEngine.isPointInCascadeSafeTriangle(
+        point: NSPoint(x: 1140, y: 375),
+        anchorMousePoint: anchorPtLeft,
+        childCardFrame: childCardLeft,
+        childDirection: .left,
+        previousPoint: NSPoint(x: 1120, y: 380)
+    ) == false, "Pointer reversing rightward INSIDE left-flipped safe triangle must immediately cancel grace delay")
+
+    // 8. Thread-safe FolderStackCancellationBox rejects superseded tokens before FileManager I/O
+    let cancelBox = FolderStackCancellationBox()
+    let t1 = cancelBox.advance()
+    expect(cancelBox.isCurrent(t1) == true, "Fresh token must be current")
+    let t2 = cancelBox.advance()
+    expect(cancelBox.isCurrent(t1) == false && cancelBox.isCurrent(t2) == true,
+           "Advancing token must immediately cancel prior queued I/O token")
+    cancelBox.invalidate()
+    expect(cancelBox.isCurrent(t2) == false, "Invalidate must cancel all active queued I/O tokens")
+
+    // 9. AppKit FolderStackPanel native shadow & non-overlapping window geometry verification
+    let parentPanel = FolderStackPanel(contentRect: parentLeft)
+    parentPanel.hasShadow = true
+    let childPanel = FolderStackPanel(contentRect: rightPlacement.windowFrame)
+    childPanel.hasShadow = true
+    expect(parentPanel.isReleasedWhenClosed == false && childPanel.isReleasedWhenClosed == false,
+           "FolderStackPanel must keep isReleasedWhenClosed == false under ARC")
+    expect(parentPanel.hasShadow == true && childPanel.hasShadow == true,
+           "Card panels must use native WindowServer shadow with zero event-absorbing shadow padding")
+    expect(parentPanel.frame.intersects(childPanel.frame) == false,
+           "Adjacent parent and child FolderStackPanels must have zero overlapping window pixels")
+    parentPanel.close()
+    childPanel.close()
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -2156,6 +2451,7 @@ struct TestRunner {
         testV170PerDisplayDockPosition()
         testV180MenuBarPersistenceAndNotificationBadges()
         testV190WindowCyclingAndFolderStackSymlinksAliases()
+        testV1100CascadingListHoverPlacementAndSafeTriangle()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

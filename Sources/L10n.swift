@@ -1339,6 +1339,19 @@ enum L10n {
         )
     }
 
+    static var stackUnreadableFolder: String {
+        tr(
+            en: "Folder cannot be previewed",
+            es: "No se puede previsualizar la carpeta",
+            fr: "Impossible d'afficher ce dossier",
+            de: "Ordner kann nicht angezeigt werden",
+            pt: "Não é possível pré-visualizar a pasta",
+            it: "Impossibile visualizzare la cartella",
+            ja: "フォルダをプレビューできません",
+            zh: "无法预览此文件夹"
+        )
+    }
+
     static func stackMoreInFinder(_ count: Int) -> String {
         tr(
             en: "\(count) More in Finder…",

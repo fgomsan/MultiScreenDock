@@ -1352,6 +1352,19 @@ enum L10n {
         )
     }
 
+    static var stackHoverOpensRoot: String {
+        tr(
+            en: "Open folder stacks on hover",
+            es: "Abrir pilas de carpetas al pasar el cursor",
+            fr: "Ouvrir les piles de dossiers au survol",
+            de: "Ordnerstapel beim Überfahren öffnen",
+            pt: "Abrir pilhas de pastas ao passar o cursor",
+            it: "Apri le pile di cartelle al passaggio del mouse",
+            ja: "ホバーでフォルダスタックを開く",
+            zh: "悬停时自动展开文件夹叠放"
+        )
+    }
+
     static func stackMoreInFinder(_ count: Int) -> String {
         tr(
             en: "\(count) More in Finder…",

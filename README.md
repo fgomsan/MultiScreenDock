@@ -14,10 +14,16 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.10.0
+## What's New in v1.11.0
 
-- **Native Cascading Hover Submenus in Folder Stacks List View ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct & Mac App Store):** Hovering any subfolder — including UNIX symlinks and Finder aliases — inside a **List** Folder Stack automatically cascades its contents side-by-side while keeping all parent folders visible, just like macOS's native Dock. Features automatic right↔left edge flipping that keeps every ancestor strip reachable, zero-overlap native window shadows (`0 pt` event interference on parent scrollbars), diagonal safe-corridor pointer grace with instant reversal detection, live scroll-aware descendant cleanup, instant multi-level collapse when gliding back up to any ancestor, drag-out from any depth, `⌘`-click reveal, and click/Finder fallback for unreadable folders.
-- **2,786 Automated CI Assertions:** Expanded test suite covering cascading placement geometry across translated multi-monitor setups, cumulative ancestor-strip preservation on edge flips, strict parent-child adjacency across 15 cascade levels, diagonal safe-triangle reversal, thread-safe stale I/O cancellation, and non-overlapping AppKit panel invariants.
+- **Dynamic Pop-Up Folder Resizing in List View ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct & Mac App Store):** List Folder Stacks now automatically resize both width and height to fit your folder's items and full filenames using crisp native `24 pt` row density (`16 pt` icons), expanding up to full display `visibleFrame` height and shrinking narrow folders to save horizontal screen space (with automatic width compression on narrow screens to keep open ancestor strips reachable).
+- **Spring-Loaded Internal Drag & Drop Within Folder Stacks ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct / Homebrew):** Drag files *within* open List/Grid Folder Stacks without the cascade disappearing — pause over any subfolder (`380 ms`) to spring-load it open, move or `⌥`-copy files directly onto any folder row or parent/child card with symlink-safe validation and cross-volume negotiation, or drag outside the stack (`180 ms`) to fade out and drop onto Finder or other apps as usual (internal folder writes are gated off in the read-only Mac App Store sandbox; drag-out remains supported everywhere).
+- **Root Folder Hovering & Smoother Dock Dismiss Animation ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct & Mac App Store):** Glide across adjacent pinned Dock folders to switch open stacks seamlessly without clicking off, optionally enable **Open folder stacks on hover** in Preferences (`⌘,`) or the Folder Stacks submenu (8 languages, off by default) for zero-click browsing, and enjoy glitch-free Dock conceal/magnification settle animations.
+- **2,832 Automated CI Assertions:** Expanded suite covering dynamic width/height sizing, narrow `800 pt` dynamic-width cascades, tiny physical bounds clamping, symlink-identity & spring-load validation, and uniform batch/mixed-volume `NSDragOperation` negotiation.
+
+### Previous: v1.10.0
+
+- **Native Cascading Hover Submenus in Folder Stacks List View ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct & Mac App Store):** Hovering any subfolder — including UNIX symlinks and Finder aliases — inside a **List** Folder Stack automatically cascades its contents side-by-side while keeping all parent folders visible, with automatic right↔left edge flipping, zero-overlap native window shadows, diagonal safe-corridor pointer grace, live scroll cleanup, and click/Finder fallback for unreadable folders.
 
 ### Previous: v1.9.0
 
@@ -75,7 +81,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.10.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.10.0/MultiScreenDock-v1.10.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.11.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.11.0/MultiScreenDock-v1.11.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -213,9 +219,11 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.10.0:**
-- **Submenús desplegables en cascada al pasar el cursor en vista Lista (#12 · Directa y Mac App Store):** Pasar el cursor sobre cualquier subcarpeta —incluidos enlaces simbólicos UNIX y alias del Finder— en una Pila de Carpetas en vista **Lista** despliega automáticamente su contenido en paralelo manteniendo visibles todas las carpetas padre, igual que el Dock nativo de macOS. Incluye cambio automático derecha↔izquierda respetando una franja accesible de cada ancestro, sombras nativas sin solape de ventanas sobre scrollbars, corredor diagonal de seguridad con cancelación al invertir dirección, cierre automático al hacer scroll o volver a niveles superiores, arrastre de archivos desde cualquier nivel y fallback limpio al Finder para carpetas inaccesibles.
-- **2.786 aserciones automáticas en CI** verificando posicionamiento multimonitor trasladado, visibilidad acumulada de ancestros en giros, adyacencia estricta padre-hijo en 15 niveles, cancelación concurrente de I/O y paneles sin solape.
+**Novedades en v1.11.0:**
+- **Redimensionado dinámico en Pilas de Carpetas en vista Lista (#12 · Directa y Mac App Store):** Los paneles ajustan automáticamente su ancho y alto al contenido y nombres completos con densidad nativa compacta (`24 pt` por fila, iconos `16 pt`), aprovechando toda la altura útil del monitor y comprimiendo dinámicamente el ancho en pantallas estrechas para mantener accesibles los ancestros.
+- **Arrastre *spring-loaded* dentro de MultiScreenDock (#12 · Directa/Homebrew):** Arrastra archivos entre subcarpetas dentro de la propia cascada abierta —pasa sobre cualquier subcarpeta (`380 ms`) para abrirla automáticamente y suelta sobre cualquier carpeta padre o hija (o sal fuera de la pila para desvanecerla y soltar en Finder u otras apps; las escrituras internas se desactivan en el sandbox de solo lectura del Mac App Store).
+- **Hover en carpetas raíz y animación de cierre pulida (#12 · Directa y Mac App Store):** Desliza el cursor entre carpetas fijadas del Dock para cambiar de pila sin clicar fuera, activa opcionalmente **Abrir pilas de carpetas al pasar el cursor** en Preferencias o en el menú de Pilas (8 idiomas) y disfruta de un cierre del Dock sin saltos.
+- **2.832 aserciones automáticas en CI** verificando redimensionado dinámico, cascadas en pantallas estrechas, identidad de symlinks en drag & drop, *spring-loading* y negociación uniforme de lotes multi-volumen `NSDragOperation`.
 
 **Instalación.** Con Homebrew:
 
@@ -224,7 +232,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.10.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.10.0/MultiScreenDock-v1.10.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.11.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.11.0/MultiScreenDock-v1.11.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** No pide Accesibilidad ni Grabación de Pantalla. macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

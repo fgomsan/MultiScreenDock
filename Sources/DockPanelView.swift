@@ -891,6 +891,7 @@ final class DockTileView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        (window as? DockBarPanel)?.cancelPendingRootFolderHover()
         if event.modifierFlags.contains(.control) {
             rightMouseDown(with: event)
             return
@@ -913,6 +914,7 @@ final class DockTileView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        (window as? DockBarPanel)?.cancelPendingRootFolderHover()
         HoverBubbleController.shared.hide()
         FolderStackController.shared.dismiss(animated: false)
         let barPanel = window as? DockBarPanel
@@ -1122,6 +1124,11 @@ final class DockTileView: NSView {
                     sItem.state = (DockSettings.shared.folderStackStyle == pref) ? .on : .off
                     styleSubmenu.addItem(sItem)
                 }
+                styleSubmenu.addItem(.separator())
+                let hoverRootItem = NSMenuItem(title: L10n.stackHoverOpensRoot, action: #selector(ctxToggleHoverOpensFolderStacks), keyEquivalent: "")
+                hoverRootItem.target = self
+                hoverRootItem.state = DockSettings.shared.hoverOpensFolderStacks ? .on : .off
+                styleSubmenu.addItem(hoverRootItem)
                 let styleParent = NSMenuItem(title: L10n.stackStyleMenu, action: nil, keyEquivalent: "")
                 styleParent.submenu = styleSubmenu
                 menu.addItem(styleParent)
@@ -1200,6 +1207,10 @@ final class DockTileView: NSView {
            let pref = FolderStackStylePreference(rawValue: raw) {
             DockSettings.shared.folderStackStyle = pref
         }
+    }
+
+    @objc private func ctxToggleHoverOpensFolderStacks() {
+        DockSettings.shared.hoverOpensFolderStacks.toggle()
     }
 
     @objc private func ctxNewFinderWindow() {
@@ -1432,7 +1443,7 @@ final class DockTileView: NSView {
         }
     }
 
-    private static func presentDragErrorAlert(title: String, details: [String]) {
+    static func presentDragErrorAlert(title: String, details: [String]) {
         NSSound.beep()
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -2218,7 +2229,18 @@ final class DockBarPanel: NSPanel {
     var isFolderStackOpen = false {
         didSet {
             if oldValue != isFolderStackOpen {
+                if isFolderStackOpen {
+                    // Smoothly settle any active magnification wave so the clicked/hovered folder tile
+                    // never freezes magnified or glitches when the stack later closes.
+                    HoverBubbleController.shared.hide()
+                    isPointerHoveringBar = false
+                    targetWaveEnvelope = 0.0
+                    ensureEnvelopeTimerIfNeeded()
+                } else {
+                    cancelPendingRootFolderHover()
+                }
                 syncMousePassthrough(at: NSEvent.mouseLocation)
+                MultiScreenController.shared.refreshMouseMonitorState()
             }
         }
     }
@@ -2236,11 +2258,13 @@ final class DockBarPanel: NSPanel {
     }
 
     deinit {
+        cancelPendingRootFolderHover()
         removeActiveHoverMonitors()
         stopEnvelopeTimer()
     }
 
     func tearDown() {
+        cancelPendingRootFolderHover()
         conceal(animated: false)
         removeActiveHoverMonitors()
         stopEnvelopeTimer()
@@ -2254,7 +2278,109 @@ final class DockBarPanel: NSPanel {
     private(set) var isWindowExpandedForWave: Bool = false
     private var activeSideHeadroom: CGFloat { isWindowExpandedForWave ? maxWaveSideHeadroom : idleSideHeadroom }
     private var activeTopHeadroom: CGFloat { isWindowExpandedForWave ? topHeadroom : idleTopHeadroom }
-    var needsActiveHoverTracking: Bool { isWindowExpandedForWave || isPointerHoveringBar }
+    var needsActiveHoverTracking: Bool { isWindowExpandedForWave || isPointerHoveringBar || isFolderStackOpen }
+
+    private var rootFolderHoverWorkItem: DispatchWorkItem?
+    private var pendingRootFolderHoverKey: String?
+
+    func cancelPendingRootFolderHover() {
+        rootFolderHoverWorkItem?.cancel()
+        rootFolderHoverWorkItem = nil
+        pendingRootFolderHoverKey = nil
+        FolderStackController.shared.cancelPendingHoverPresentation(for: self)
+    }
+
+    private func folderTile(atScreenPoint screenPoint: NSPoint) -> (tile: DockTileView, url: URL, config: DockFolderStackConfig?)? {
+        guard isRevealed, isVisible else { return nil }
+        let winPt = convertPoint(fromScreen: screenPoint)
+        for elem in renderedElements {
+            if case .tile(let tileView) = elem,
+               case .directoryOrFile(let url, let isDir, let stackCfg) = tileView.item.kind,
+               isDir {
+                let ptInTile = tileView.convert(winPt, from: nil)
+                if tileView.bounds.contains(ptInTile) {
+                    return (tileView, url, stackCfg)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func evaluateRootFolderHover(at screenPoint: NSPoint, isSwitchingOpenStack: Bool) {
+        guard isRevealed,
+              !isContextMenuOpen,
+              !isDragDestinationActive,
+              !FolderStackController.shared.isDraggingFile else {
+            cancelPendingRootFolderHover()
+            return
+        }
+        guard isSwitchingOpenStack || DockSettings.shared.hoverOpensFolderStacks else {
+            cancelPendingRootFolderHover()
+            return
+        }
+        guard let hit = folderTile(atScreenPoint: screenPoint) else {
+            cancelPendingRootFolderHover()
+            return
+        }
+        if FolderStackController.shared.isPresented(for: hit.url, on: self) {
+            cancelPendingRootFolderHover()
+            return
+        }
+        let hoverKey = hit.url.standardizedFileURL.path
+        if pendingRootFolderHoverKey == hoverKey {
+            return
+        }
+
+        cancelPendingRootFolderHover()
+        pendingRootFolderHoverKey = hoverKey
+        let dwell: TimeInterval = isSwitchingOpenStack ? 0.11 : 0.24
+        let targetTile = hit.tile
+        let targetURL = hit.url
+        let targetConfig = hit.config
+
+        let work = DispatchWorkItem { [weak self, weak targetTile] in
+            guard let self = self,
+                  let targetTile = targetTile,
+                  self.isRevealed,
+                  !self.isContextMenuOpen,
+                  !self.isDragDestinationActive,
+                  !FolderStackController.shared.isDraggingFile else {
+                return
+            }
+            self.rootFolderHoverWorkItem = nil
+
+            let stillEnabled = isSwitchingOpenStack ? self.isFolderStackOpen : (DockSettings.shared.hoverOpensFolderStacks || self.isFolderStackOpen)
+            guard stillEnabled else {
+                self.pendingRootFolderHoverKey = nil
+                return
+            }
+
+            let livePt = NSEvent.mouseLocation
+            let liveWinPt = self.convertPoint(fromScreen: livePt)
+            let ptInTile = targetTile.convert(liveWinPt, from: nil)
+            guard targetTile.bounds.contains(ptInTile) else {
+                self.pendingRootFolderHoverKey = nil
+                return
+            }
+
+            let rectInWin = self.slidingContainer.convert(targetTile.liveIconFrameInSuperview, to: nil)
+            let anchorScreenRect = self.convertToScreen(rectInWin)
+            // Keep `pendingRootFolderHoverKey` active while async directory I/O runs so jittery pointer
+            // moves inside this same tile never re-trigger duplicate reads; leaving the tile cancels it!
+            FolderStackController.shared.presentFromHover(
+                folderURL: targetURL,
+                title: targetTile.item.label,
+                dockConfig: targetConfig,
+                anchorScreenRect: anchorScreenRect,
+                on: self.assignedScreen ?? self.screen,
+                barPanel: self,
+                sourceTile: targetTile,
+                isSwitchingOpenStack: isSwitchingOpenStack
+            )
+        }
+        rootFolderHoverWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + dwell, execute: work)
+    }
 
     private let slidingContainer = NSView()
     private let shadowCarrier = NSView()
@@ -2553,18 +2679,27 @@ final class DockBarPanel: NSPanel {
                 if eval.inside {
                     if !hasActivePopup {
                         handlePointerInWindow(winPt, preEvaluated: eval)
+                    } else if isFolderStackOpen && !isContextMenuOpen {
+                        evaluateRootFolderHover(at: screenPoint, isSwitchingOpenStack: true)
                     }
-                } else if isPointerHoveringBar || targetWaveEnvelope > 0 {
+                } else {
+                    cancelPendingRootFolderHover()
+                    if isPointerHoveringBar || targetWaveEnvelope > 0 {
+                        handlePointerExitedBar()
+                    }
+                }
+            } else {
+                cancelPendingRootFolderHover()
+                if isPointerHoveringBar || targetWaveEnvelope > 0 {
                     handlePointerExitedBar()
                 }
-            } else if isPointerHoveringBar || targetWaveEnvelope > 0 {
-                handlePointerExitedBar()
             }
             return
         }
 
         // Expanded for active magnification wave: exit and pass clicks through immediately when leaving capsule/icons
         if !frame.contains(screenPoint) {
+            cancelPendingRootFolderHover()
             if isPointerHoveringBar || targetWaveEnvelope > 0 {
                 handlePointerExitedBar()
             } else if !ignoresMouseEvents {
@@ -2579,8 +2714,11 @@ final class DockBarPanel: NSPanel {
             if ignoresMouseEvents { ignoresMouseEvents = false }
             if !hasActivePopup {
                 handlePointerInWindow(winPt, preEvaluated: eval)
+            } else if isFolderStackOpen && !isContextMenuOpen {
+                evaluateRootFolderHover(at: screenPoint, isSwitchingOpenStack: true)
             }
         } else {
+            cancelPendingRootFolderHover()
             if !ignoresMouseEvents { ignoresMouseEvents = true }
             if isPointerHoveringBar || targetWaveEnvelope > 0 {
                 handlePointerExitedBar()
@@ -2622,7 +2760,12 @@ final class DockBarPanel: NSPanel {
     }
 
     func handlePointerInWindow(_ winPoint: NSPoint, preEvaluated: (inside: Bool, cursorAlongAxis: CGFloat)? = nil) {
-        guard isRevealed, !hasActivePopup else { return }
+        guard isRevealed else { return }
+        if isFolderStackOpen && !isContextMenuOpen {
+            evaluateRootFolderHover(at: NSEvent.mouseLocation, isSwitchingOpenStack: true)
+            return
+        }
+        guard !hasActivePopup else { return }
         if isDragDestinationActive {
             let ptInSliding = slidingContainer.convert(winPoint, from: nil)
             let eval = evaluatePointerInSliding(ptInSliding)
@@ -2659,10 +2802,12 @@ final class DockBarPanel: NSPanel {
         targetWaveEnvelope = DockSettings.shared.hoverMagnification ? 1.0 : 0.0
         renderCurrentWaveFrame()
         ensureEnvelopeTimerIfNeeded()
+        evaluateRootFolderHover(at: NSEvent.mouseLocation, isSwitchingOpenStack: false)
         MultiScreenController.shared.refreshMouseMonitorState()
     }
 
     func handlePointerExitedBar() {
+        cancelPendingRootFolderHover()
         removeActiveHoverMonitors()
         isPointerHoveringBar = false
         targetWaveEnvelope = 0.0
@@ -2923,6 +3068,7 @@ final class DockBarPanel: NSPanel {
     }
 
     func conceal(animated: Bool, onConcealed: (() -> Void)? = nil) {
+        cancelPendingRootFolderHover()
         if isFolderStackOpen && !FolderStackController.shared.isDraggingFile {
             FolderStackController.shared.dismiss(animated: false)
         }
@@ -2933,7 +3079,6 @@ final class DockBarPanel: NSPanel {
         animationToken &+= 1
         let token = animationToken
         isRevealed = false
-        isWindowExpandedForWave = false
         isDragDestinationActive = false
         isPointerHoveringBar = false
         ignoresMouseEvents = true
@@ -2943,7 +3088,16 @@ final class DockBarPanel: NSPanel {
         waveEnvelope = 0.0
         targetWaveEnvelope = 0.0
         lastCursorXInContainer = nil
-        renderCurrentWaveFrame()
+        if isWindowExpandedForWave {
+            // Re-anchor window + slidingContainer atomically before starting the conceal slide
+            // so the Dock bar never jumps 37-54 pt sideways on frame 1 of hiding!
+            setWindowExpandedForWave(false)
+            if isVisible {
+                slidingContainer.frame.origin = revealedSlidingOrigin()
+            }
+        } else {
+            renderCurrentWaveFrame()
+        }
         HoverBubbleController.shared.hide()
 
         let hiddenOrigin = hiddenSlidingOrigin()
@@ -3010,6 +3164,7 @@ final class DockBarPanel: NSPanel {
     }
 
     private func rebuildSubviews(items: [DockItem], iconSize: CGFloat) {
+        cancelPendingRootFolderHover()
         itemsContainer.subviews.forEach { $0.removeFromSuperview() }
         renderedElements.removeAll(keepingCapacity: true)
         cachedWaveSlotInputs.removeAll(keepingCapacity: true)

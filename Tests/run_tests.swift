@@ -2422,6 +2422,344 @@ func testV1100CascadingListHoverPlacementAndSafeTriangle() {
     childPanel.close()
 }
 
+func testV1110DynamicListSizingInternalDropValidationAndSettings() {
+    func makeEntry(_ name: String, isSubfolder: Bool = false, base: String = "/tmp/root") -> FolderStackEntry {
+        let url = URL(fileURLWithPath: "\(base)/\(name)")
+        return FolderStackEntry(
+            url: url,
+            displayName: name,
+            isSubfolder: isSubfolder,
+            resolvedFolderURL: nil,
+            dateAdded: .distantPast,
+            dateModified: .distantPast,
+            dateCreated: .distantPast,
+            kindDescription: isSubfolder ? "Folder" : "PDF",
+            fileSize: isSubfolder ? nil : 1024
+        )
+    }
+
+    let screen1440p = NSRect(x: 0, y: 0, width: 2560, height: 1415)
+    let screen1080p = NSRect(x: 0, y: 0, width: 1920, height: 1055)
+    let charMeasurer: (String, NSFont) -> CGFloat = { text, _ in CGFloat(text.count) * 7.2 }
+
+    // 1. Short child folder shrinks neatly instead of wasting 300-336 pt
+    let shortEntries = [makeEntry("Dev", isSubfolder: true), makeEntry("Tech", isSubfolder: true), makeEntry("Tools", isSubfolder: true)]
+    let shortMetrics = FolderStackEngine.computeDynamicListCardSize(
+        entries: shortEntries,
+        titleText: "Equipment (3)",
+        isRoot: false,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listChildHeaderHeight,
+        footerHeight: 0,
+        screenBounds: screen1440p,
+        measureTextWidth: charMeasurer
+    )
+    expect(shortMetrics.cardWidth <= 230, "Short child folder must shrink neatly near minChildWidth (got \(shortMetrics.cardWidth))")
+    expect(shortMetrics.needsScroll == false, "3-item folder must not require scrolling")
+    expect(abs(shortMetrics.cardHeight - (FolderStackEngine.listChildHeaderHeight + FolderStackEngine.listPadY * 2 + 3 * FolderStackEngine.listRowHeight)) < 0.5,
+           "Dynamic height must match exact compact 24 pt rows")
+
+    // 2. Wide folder with long filenames expands dynamically up to cap so names are NOT truncated
+    let longName = "Bluetooth amplifier board - TDA7492P Wireless Bluetooth 4.0 Audio Receiver Digital Amplifier Board"
+    var wide59: [FolderStackEntry] = [makeEntry(longName, isSubfolder: true)]
+    for i in 1..<59 {
+        wide59.append(makeEntry("Device Manual #\(i) - Specification Sheet.pdf", isSubfolder: false))
+    }
+    let wideMetrics1440p = FolderStackEngine.computeDynamicListCardSize(
+        entries: wide59,
+        titleText: "Consumer electronics (59)",
+        isRoot: false,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listChildHeaderHeight,
+        footerHeight: 0,
+        screenBounds: screen1440p,
+        measureTextWidth: charMeasurer
+    )
+    expect(wideMetrics1440p.cardWidth >= 600 && wideMetrics1440p.cardWidth <= FolderStackEngine.listMaxWidthCap,
+           "Wide folder must expand up to maxWidthCap to avoid truncating long names (got \(wideMetrics1440p.cardWidth))")
+    expect(wideMetrics1440p.cardHeight <= screen1440p.height - 16.0 + 0.5,
+           "Tall 59-item folder must never exceed visibleFrame vertical budget")
+
+    // On a 1500 pt tall screen, 59 compact 24 pt rows (1428 pt + 30 pt header = 1458 pt) fit with ZERO scroll!
+    let tallScreen = NSRect(x: 0, y: 0, width: 2560, height: 1500)
+    let noScroll59 = FolderStackEngine.computeDynamicListCardSize(
+        entries: wide59,
+        titleText: "Consumer electronics (59)",
+        isRoot: false,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listChildHeaderHeight,
+        footerHeight: 0,
+        screenBounds: tallScreen,
+        measureTextWidth: charMeasurer
+    )
+    expect(noScroll59.needsScroll == false, "59 compact 24 pt items must fit on a 1500 pt display with zero scrolling")
+
+    // On a 1080p screen, 59 items enable scroll cleanly and stay bounded inside screen height
+    let scroll1080 = FolderStackEngine.computeDynamicListCardSize(
+        entries: wide59,
+        titleText: "Consumer electronics (59)",
+        isRoot: false,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listChildHeaderHeight,
+        footerHeight: 0,
+        screenBounds: screen1080p,
+        measureTextWidth: charMeasurer
+    )
+    expect(scroll1080.needsScroll == true, "59 items on 1055 pt height must enable scrolling")
+    expect(scroll1080.cardHeight <= screen1080p.height - 16.0 + 0.5, "Scrolling card must stay strictly within 1080p height")
+    expect(scroll1080.cardWidth <= floor(screen1080p.width * 0.48) + 0.5, "Card width must stay <= 48% of monitor width")
+
+    // 3. Bottom-Dock root List respects available space ABOVE the Dock anchor
+    let bottomAnchor = NSRect(x: 400, y: 6, width: 48, height: 54) // maxY = 60
+    let bottomRoot = FolderStackEngine.computeDynamicListCardSize(
+        entries: wide59,
+        titleText: "Downloads (59)",
+        isRoot: true,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listRootHeaderHeight,
+        footerHeight: 0,
+        screenBounds: screen1080p,
+        dockEdge: .bottom,
+        anchorScreenRect: bottomAnchor,
+        measureTextWidth: charMeasurer
+    )
+    expect(bottomRoot.cardHeight <= screen1080p.maxY - (bottomAnchor.maxY + 8.0) - 8.0 + 0.5,
+           "Root List above bottom Dock must never clip past top menu bar")
+
+    // 4. Empty, unreadable, and ultra-tiny physical screen containment (physical bounds beat visual minimums!)
+    let emptyMetrics = FolderStackEngine.computeDynamicListCardSize(
+        entries: [],
+        titleText: "Empty (0)",
+        isRoot: false,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listChildHeaderHeight,
+        footerHeight: 0,
+        screenBounds: screen1080p,
+        measureTextWidth: charMeasurer
+    )
+    expect(emptyMetrics.cardWidth >= 220 && emptyMetrics.needsScroll == false, "Empty folder must stay compact without scroll")
+
+    let unreadableMetrics = FolderStackEngine.computeDynamicListCardSize(
+        entries: [],
+        titleText: "Private",
+        isRoot: false,
+        isUnreadable: true,
+        headerHeight: FolderStackEngine.listChildHeaderHeight,
+        footerHeight: 0,
+        screenBounds: screen1080p,
+        measureTextWidth: charMeasurer
+    )
+    expect(unreadableMetrics.cardWidth >= 240 && unreadableMetrics.contentHeight == 96, "Unreadable folder must reserve lock+button height")
+
+    let tinyScreen = NSRect(x: 0, y: 0, width: 240, height: 180)
+    let tinyRoot = FolderStackEngine.computeDynamicListCardSize(
+        entries: wide59,
+        titleText: "Downloads (59)",
+        isRoot: true,
+        isUnreadable: false,
+        headerHeight: FolderStackEngine.listRootHeaderHeight,
+        footerHeight: 0,
+        screenBounds: tinyScreen,
+        dockEdge: .left,
+        measureTextWidth: charMeasurer
+    )
+    expect(tinyRoot.cardWidth <= tinyScreen.width - 12.0 + 0.5 && tinyRoot.cardHeight <= tinyScreen.height - 16.0 + 0.5,
+           "Physical screen bounds must strictly override visual minimums on tiny screens (got \(tinyRoot.cardWidth)x\(tinyRoot.cardHeight))")
+
+    // 4b. Codex 800 pt narrow-screen dynamic-width cascade: width compression preserves ancestors + recomputes direction!
+    let narrow800 = NSRect(x: 0, y: 0, width: 800, height: 700)
+    let root800 = NSRect(x: 70, y: 100, width: 248, height: 500)
+    let d1_800 = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: root800,
+        anchorRowFrame: NSRect(x: 76, y: 500, width: 236, height: 24),
+        childCardSize: NSSize(width: 206, height: 500),
+        childHeaderHeight: 30,
+        preferredDirection: .right,
+        screenFrame: narrow800,
+        ancestorCardFrames: [root800],
+        minDynamicWidth: FolderStackEngine.listMinChildWidth
+    )
+    let d2_800 = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: d1_800.cardFrame,
+        anchorRowFrame: NSRect(x: d1_800.cardFrame.minX + 6, y: 500, width: 194, height: 24),
+        childCardSize: NSSize(width: 384, height: 500),
+        childHeaderHeight: 30,
+        preferredDirection: d1_800.direction,
+        screenFrame: narrow800,
+        ancestorCardFrames: [root800, d1_800.cardFrame],
+        minDynamicWidth: FolderStackEngine.listMinChildWidth
+    )
+    expect(narrow800.contains(d2_800.windowFrame), "Compressed D2 on 800 pt screen must stay strictly inside screen")
+    expect(d2_800.direction == (d2_800.cardFrame.midX >= d1_800.cardFrame.midX ? .right : .left),
+           "Final cascade direction must match true post-placement side relative to parent")
+    let d3_800 = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: d2_800.cardFrame,
+        anchorRowFrame: NSRect(x: d2_800.cardFrame.minX + 6, y: 500, width: 194, height: 24),
+        childCardSize: NSSize(width: 384, height: 500),
+        childHeaderHeight: 30,
+        preferredDirection: d2_800.direction,
+        screenFrame: narrow800,
+        ancestorCardFrames: [root800, d1_800.cardFrame, d2_800.cardFrame],
+        minDynamicWidth: FolderStackEngine.listMinChildWidth
+    )
+    let d4_800 = FolderStackEngine.cascadeChildPlacement(
+        parentCardFrame: d3_800.cardFrame,
+        anchorRowFrame: NSRect(x: d3_800.cardFrame.minX + 6, y: 500, width: 194, height: 24),
+        childCardSize: NSSize(width: 384, height: 500),
+        childHeaderHeight: 30,
+        preferredDirection: d3_800.direction,
+        screenFrame: narrow800,
+        ancestorCardFrames: [root800, d1_800.cardFrame, d2_800.cardFrame, d3_800.cardFrame],
+        minDynamicWidth: FolderStackEngine.listMinChildWidth
+    )
+    let narrowChain4 = [root800, d1_800.cardFrame, d2_800.cardFrame, d3_800.cardFrame, d4_800.cardFrame]
+    for i in 0..<4 {
+        var segs: [(CGFloat, CGFloat)] = [(narrowChain4[i].minX, narrowChain4[i].maxX)]
+        for j in (i + 1)..<narrowChain4.count {
+            let h = narrowChain4[j]
+            var next: [(CGFloat, CGFloat)] = []
+            for (a, b) in segs {
+                if h.maxX <= a || h.minX >= b {
+                    next.append((a, b))
+                } else {
+                    if h.minX > a { next.append((a, h.minX)) }
+                    if h.maxX < b { next.append((h.maxX, b)) }
+                }
+            }
+            segs = next
+        }
+        let maxExp = segs.map { $0.1 - $0.0 }.max() ?? 0
+        expect(maxExp >= FolderStackEngine.minVisibleAncestorStrip - 0.5,
+               "Narrow 800 pt dynamic-width cascade ancestor \(i) must keep >= 48 pt exposed (got \(maxExp) pt)")
+    }
+
+    // 5. Internal cascade drop & spring-load validation (`actionableDropURLs`, `canSpringLoad`, `negotiatedDropOperation`)
+    let fm = FileManager.default
+    let tmpBase = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("msd_v111_drop_test_\(UUID().uuidString)", isDirectory: true)
+    let dirA = tmpBase.appendingPathComponent("FolderA", isDirectory: true)
+    let dirAChild = dirA.appendingPathComponent("Child", isDirectory: true)
+    let dirAGrandchild = dirAChild.appendingPathComponent("Grandchild", isDirectory: true)
+    let dirB = tmpBase.appendingPathComponent("FolderB", isDirectory: true)
+    let fileInA = dirA.appendingPathComponent("manual.pdf")
+    let symlinkToGrandchild = dirB.appendingPathComponent("LinkToGrandchild")
+    let symlinkInBToFileInA = dirB.appendingPathComponent("LinkToManual.pdf")
+
+    defer { try? fm.removeItem(at: tmpBase) }
+    do {
+        try fm.createDirectory(at: dirAGrandchild, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data("pdf".utf8).write(to: fileInA)
+        try fm.createSymbolicLink(at: symlinkToGrandchild, withDestinationURL: dirAGrandchild)
+        try fm.createSymbolicLink(at: symlinkInBToFileInA, withDestinationURL: fileInA)
+
+        expect(FolderStackEngine.actionableDropURLs(from: [fileInA], intoDestinationFolder: dirB) == [fileInA],
+               "File dropped into a different sibling folder must be actionable")
+        expect(FolderStackEngine.actionableDropURLs(from: [fileInA], intoDestinationFolder: dirAChild) == [fileInA],
+               "File dropped into a nested subfolder must be actionable")
+        expect(FolderStackEngine.actionableDropURLs(from: [fileInA], intoDestinationFolder: dirA).isEmpty,
+               "File dropped onto its own direct parent folder must be rejected as no-op")
+        expect(FolderStackEngine.actionableDropURLs(from: [dirA], intoDestinationFolder: dirA).isEmpty,
+               "Dropping a folder onto itself must be rejected")
+        expect(FolderStackEngine.actionableDropURLs(from: [dirA], intoDestinationFolder: dirAChild).isEmpty,
+               "Dropping a folder into its direct child must be rejected")
+        expect(FolderStackEngine.actionableDropURLs(from: [dirA], intoDestinationFolder: dirAGrandchild).isEmpty,
+               "Dropping a folder into a deep grandchild must be rejected")
+        expect(FolderStackEngine.actionableDropURLs(from: [dirA], intoDestinationFolder: symlinkToGrandchild).isEmpty,
+               "Dropping a folder into a symlink pointing to its own descendant must be rejected")
+        expect(FolderStackEngine.actionableDropURLs(from: [dirAChild], intoDestinationFolder: dirB) == [dirAChild],
+               "Moving a subfolder into an unrelated sibling folder must be allowed")
+        // Symlink source identity preserved: moving `/B/LinkToManual.pdf -> /A/manual.pdf` into `/A` is valid!
+        expect(FolderStackEngine.actionableDropURLs(from: [symlinkInBToFileInA], intoDestinationFolder: dirA) == [symlinkInBToFileInA],
+               "Moving/copying a symlink from FolderB into its target's parent FolderA must preserve link identity and succeed")
+        // Moving symlink-to-directory `/B/LinkToGrandchild -> /A/Child/Grandchild` into `/A/Child/Grandchild` moves the link itself!
+        expect(FolderStackEngine.actionableDropURLs(from: [symlinkToGrandchild], intoDestinationFolder: dirAGrandchild) == [symlinkToGrandchild],
+               "Moving a symlink file (not a real directory) must not be falsely blocked as a recursive directory drop")
+
+        // Spring-load decoupled from direct drop: dragging `FolderA/manual.pdf` back over `FolderA` MUST allow spring-loading!
+        expect(FolderStackEngine.canSpringLoad(sourceURLs: [fileInA], intoSubfolder: dirA) == true,
+               "Dragging a file back over its own parent folder must allow spring-loading into nested subfolders")
+        expect(FolderStackEngine.canSpringLoad(sourceURLs: [dirA], intoSubfolder: dirA) == false,
+               "Dragging a real directory over itself must NOT spring-load")
+        expect(FolderStackEngine.canSpringLoad(sourceURLs: [dirA], intoSubfolder: dirAChild) == false,
+               "Dragging a real directory over its own child must NOT spring-load")
+        expect(FolderStackEngine.canSpringLoad(sourceURLs: [dirA], intoSubfolder: symlinkToGrandchild) == false,
+               "Dragging a real directory over a symlink to its descendant must NOT spring-load")
+    } catch {
+        expect(false, "Failed to set up v1.11.0 internal drop test fixture: \(error)")
+    }
+
+    // 5b. Single-source drag operation negotiation (`negotiatedDropOperation`) obeys AppKit intersection contract
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [], optionHeld: false, isCrossVolume: false) == [],
+           "Empty source mask must negotiate []")
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [.link], optionHeld: false, isCrossVolume: false) == [],
+           "Link-only source mask must negotiate [] (never fabricate .copy)")
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [.move], optionHeld: true, isCrossVolume: false) == [],
+           "Option-copy when source forbids .copy must negotiate []")
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [.move], optionHeld: false, isCrossVolume: true) == [],
+           "Cross-volume copy when source forbids .copy must negotiate []")
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [.move, .copy], optionHeld: false, isCrossVolume: true) == .copy,
+           "Cross-volume drop when .copy is permitted must announce AND execute .copy")
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [.move, .copy], optionHeld: false, isCrossVolume: false) == .move,
+           "Same-volume drop without Option must announce AND execute .move")
+    expect(FolderStackEngine.negotiatedDropOperation(sourceMask: [.move, .copy], optionHeld: true, isCrossVolume: false) == .copy,
+           "Same-volume drop with Option held must announce AND execute .copy")
+
+    // 5c. Mixed-volume batch drop negotiation (`negotiateBatchDropOperation`): [V1, V2] into V1 MUST negotiate ONE uniform .copy for ALL items!
+    let vol1 = NSNumber(value: 101)
+    let vol2 = NSNumber(value: 202)
+    let destV1 = FolderStackEngine.ResolvedDropDestination(
+        url: URL(fileURLWithPath: "/Volumes/V1/Target"),
+        standardizedURL: URL(fileURLWithPath: "/Volumes/V1/Target"),
+        realURL: URL(fileURLWithPath: "/Volumes/V1/Target"),
+        volumeID: vol1
+    )
+    let srcV1 = FolderStackEngine.ResolvedDragSource(
+        url: URL(fileURLWithPath: "/Volumes/V1/Origin/a.pdf"),
+        standardizedURL: URL(fileURLWithPath: "/Volumes/V1/Origin/a.pdf"),
+        parentRealURL: URL(fileURLWithPath: "/Volumes/V1/Origin"),
+        isSymlink: false,
+        realURL: URL(fileURLWithPath: "/Volumes/V1/Origin/a.pdf"),
+        volumeID: vol1
+    )
+    let srcV2 = FolderStackEngine.ResolvedDragSource(
+        url: URL(fileURLWithPath: "/Volumes/V2/Origin/b.pdf"),
+        standardizedURL: URL(fileURLWithPath: "/Volumes/V2/Origin/b.pdf"),
+        parentRealURL: URL(fileURLWithPath: "/Volumes/V2/Origin"),
+        isSymlink: false,
+        realURL: URL(fileURLWithPath: "/Volumes/V2/Origin/b.pdf"),
+        volumeID: vol2
+    )
+    expect(FolderStackEngine.negotiateBatchDropOperation(
+        actionableSources: [srcV1, srcV2],
+        destination: destV1,
+        sourceMask: [.move, .copy],
+        optionHeld: false
+    ) == .copy, "Mixed-volume batch [V1, V2] into V1 must negotiate uniform .copy for entire batch (never move V1 while announcing copy)")
+    expect(FolderStackEngine.negotiateBatchDropOperation(
+        actionableSources: [srcV1, srcV2],
+        destination: destV1,
+        sourceMask: [.move],
+        optionHeld: false
+    ) == [], "Mixed-volume batch [V1, V2] when source forbids .copy must reject the batch cleanly")
+    expect(FolderStackEngine.negotiateBatchDropOperation(
+        actionableSources: [srcV1],
+        destination: destV1,
+        sourceMask: [.move, .copy],
+        optionHeld: false
+    ) == .move, "Pure same-volume batch [V1] into V1 without Option must negotiate .move")
+
+    // 6. Root hover preference defaults to false, persists cleanly, and localizes in all 8 languages
+    let suiteName = "io.github.fgomsan.MultiScreenDock.test.v111.\(UUID().uuidString)"
+    let isolatedDefaults = UserDefaults(suiteName: suiteName)!
+    defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+    let testSettings = DockSettings(defaults: isolatedDefaults)
+    expect(testSettings.hoverOpensFolderStacks == false, "hoverOpensFolderStacks must default to false (opt-in)")
+    testSettings.hoverOpensFolderStacks = true
+    expect(testSettings.hoverOpensFolderStacks == true, "hoverOpensFolderStacks must persist cleanly")
+    expect(!L10n.stackHoverOpensRoot.isEmpty, "Localized stackHoverOpensRoot string must be non-empty")
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -2452,6 +2790,7 @@ struct TestRunner {
         testV180MenuBarPersistenceAndNotificationBadges()
         testV190WindowCyclingAndFolderStackSymlinksAliases()
         testV1100CascadingListHoverPlacementAndSafeTriangle()
+        testV1110DynamicListSizingInternalDropValidationAndSettings()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

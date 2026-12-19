@@ -437,6 +437,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stItem.state = (settings.folderStackStyle == pref) ? .on : .off
             stackStyleSubmenu.addItem(stItem)
         }
+        stackStyleSubmenu.addItem(.separator())
+        let hoverStackItem = NSMenuItem(title: L10n.stackHoverOpensRoot, action: #selector(toggleHoverOpensFolderStacks), keyEquivalent: "")
+        hoverStackItem.target = self
+        hoverStackItem.state = settings.hoverOpensFolderStacks ? .on : .off
+        stackStyleSubmenu.addItem(hoverStackItem)
         let stackStyleParent = NSMenuItem(title: L10n.stackStyleMenu, action: nil, keyEquivalent: "")
         stackStyleParent.submenu = stackStyleSubmenu
         menu.addItem(stackStyleParent)
@@ -692,6 +697,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let pref = FolderStackStylePreference(rawValue: raw) {
             DockSettings.shared.folderStackStyle = pref
         }
+    }
+
+    @objc private func toggleHoverOpensFolderStacks() {
+        DockSettings.shared.hoverOpensFolderStacks.toggle()
     }
 
     @objc private func selectAppearanceMode(_ sender: NSMenuItem) {

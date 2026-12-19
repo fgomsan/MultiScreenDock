@@ -1227,6 +1227,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var iconSizeValueLabel: NSTextField!
     private var appearancePopup: NSPopUpButton!
     private var stackStylePopup: NSPopUpButton!
+    private var hoverOpensStacksCheckbox: NSButton!
     private var hoverMagCheckbox: NSButton!
     private var unpinnedCheckbox: NSButton!
     private var fullScreenCheckbox: NSButton!
@@ -1369,7 +1370,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         cursorY += visH + 12
 
         // 2. Position, Size & Appearance Card
-        let layoutH: CGFloat = showReserveOption ? 255 : 232
+        let layoutH: CGFloat = showReserveOption ? 278 : 255
         let (layoutCard, layoutHeader) = makeCardContainer(
             frame: NSRect(x: 18, y: cursorY, width: cardW, height: layoutH),
             title: L10n.prefSectionLayoutAndTheme
@@ -1407,21 +1408,25 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         stackStylePopup.action = #selector(onStackStyleChanged(_:))
         stackRowLabel = addLabeledPopupRow(to: layoutCard, y: 128, labelText: L10n.stackStyleMenu, popup: stackStylePopup)
 
+        hoverOpensStacksCheckbox = NSButton(checkboxWithTitle: L10n.stackHoverOpensRoot, target: self, action: #selector(onHoverOpensStacksToggled(_:)))
+        hoverOpensStacksCheckbox.frame = NSRect(x: 16, y: 158, width: cardW - 32, height: 20)
+        layoutCard.addSubview(hoverOpensStacksCheckbox)
+
         hoverMagCheckbox = NSButton(checkboxWithTitle: L10n.hoverMagnification, target: self, action: #selector(onHoverMagToggled(_:)))
-        hoverMagCheckbox.frame = NSRect(x: 16, y: 158, width: cardW - 32, height: 20)
+        hoverMagCheckbox.frame = NSRect(x: 16, y: 181, width: cardW - 32, height: 20)
         layoutCard.addSubview(hoverMagCheckbox)
 
         unpinnedCheckbox = NSButton(checkboxWithTitle: L10n.showUnpinnedApps, target: self, action: #selector(onUnpinnedToggled(_:)))
-        unpinnedCheckbox.frame = NSRect(x: 16, y: 181, width: cardW - 32, height: 20)
+        unpinnedCheckbox.frame = NSRect(x: 16, y: 204, width: cardW - 32, height: 20)
         layoutCard.addSubview(unpinnedCheckbox)
 
         fullScreenCheckbox = NSButton(checkboxWithTitle: L10n.keepOverFullScreen, target: self, action: #selector(onFullScreenToggled(_:)))
-        fullScreenCheckbox.frame = NSRect(x: 16, y: 204, width: cardW - 32, height: 20)
+        fullScreenCheckbox.frame = NSRect(x: 16, y: 227, width: cardW - 32, height: 20)
         layoutCard.addSubview(fullScreenCheckbox)
 
         if showReserveOption {
             let badgesCb = NSButton(checkboxWithTitle: L10n.showNotificationBadges, target: self, action: #selector(onNotificationBadgesToggled(_:)))
-            badgesCb.frame = NSRect(x: 16, y: 227, width: cardW - 32, height: 20)
+            badgesCb.frame = NSRect(x: 16, y: 250, width: cardW - 32, height: 20)
             layoutCard.addSubview(badgesCb)
             notificationBadgesCheckbox = badgesCb
         }
@@ -1635,6 +1640,9 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
             }
         }
 
+        hoverOpensStacksCheckbox.title = L10n.stackHoverOpensRoot
+        hoverOpensStacksCheckbox.state = s.hoverOpensFolderStacks ? .on : .off
+
         hoverMagCheckbox.title = L10n.hoverMagnification
         hoverMagCheckbox.state = s.hoverMagnification ? .on : .off
 
@@ -1823,6 +1831,10 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
            let pref = FolderStackStylePreference(rawValue: raw) {
             DockSettings.shared.folderStackStyle = pref
         }
+    }
+
+    @objc private func onHoverOpensStacksToggled(_ sender: NSButton) {
+        DockSettings.shared.hoverOpensFolderStacks = (sender.state == .on)
     }
 
     @objc private func onHoverMagToggled(_ sender: NSButton) {

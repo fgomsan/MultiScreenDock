@@ -57,6 +57,14 @@ struct CascadeChildPlacement: Equatable {
     let direction: CascadeHorizontalDirection
 }
 
+struct DynamicListCardMetrics: Equatable {
+    let cardWidth: CGFloat
+    let cardHeight: CGFloat
+    let contentHeight: CGFloat
+    let visibleBodyHeight: CGFloat
+    let needsScroll: Bool
+}
+
 final class FolderStackCancellationBox {
     private let lock = NSLock()
     private var latestToken: Int = 0
@@ -89,15 +97,301 @@ enum FolderStackEngine {
     static let maxNavigationDepth = 16
     static let minVisibleAncestorStrip: CGFloat = 48.0
 
+    // Native-density List Stack metrics (v1.11.0 dynamic resizing)
+    static let listRowHeight: CGFloat = 24.0
+    static let listPadY: CGFloat = 6.0
+    static let listIconSize: CGFloat = 16.0
+    static let listRootHeaderHeight: CGFloat = 36.0
+    static let listChildHeaderHeight: CGFloat = 30.0
+    static let listFooterHeight: CGFloat = 30.0
+    static let listMinRootWidth: CGFloat = 248.0
+    static let listMinChildWidth: CGFloat = 206.0
+    static let listMaxWidthCap: CGFloat = 680.0
+
     static func initialCascadeDirection(for dockEdge: DockScreenEdge) -> CascadeHorizontalDirection {
         dockEdge == .right ? .left : .right
     }
 
+    /// Dynamically sizes a List Folder Stack card (root or cascading child) to fit its actual items and
+    /// full filenames without unnecessary scrolling or truncation — matching Apple's native Dock List view
+    /// while strictly respecting the physical dimensions of `screenBounds`.
+    static func computeDynamicListCardSize(
+        entries: [FolderStackEntry],
+        titleText: String,
+        isRoot: Bool,
+        isUnreadable: Bool,
+        headerHeight: CGFloat,
+        footerHeight: CGFloat,
+        screenBounds: NSRect,
+        dockEdge: DockScreenEdge = .left,
+        anchorScreenRect: NSRect = .zero,
+        measureTextWidth: ((String, NSFont) -> CGFloat)? = nil
+    ) -> DynamicListCardMetrics {
+        let measurer: (String, NSFont) -> CGFloat = measureTextWidth ?? { text, font in
+            (text as NSString).size(withAttributes: [.font: font]).width
+        }
+
+        let headerFont = NSFont.systemFont(ofSize: isRoot ? 13.0 : 12.0, weight: .semibold)
+        let rowFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+
+        // Physical display bounds always take precedence over visual minimums so cards never overflow tiny screens
+        let physicalMaxW = max(120.0, floor(screenBounds.width - 12.0))
+        let minW = min(isRoot ? listMinRootWidth : listMinChildWidth, physicalMaxW)
+        let maxW = max(minW, min(listMaxWidthCap, min(physicalMaxW, floor(screenBounds.width * 0.48))))
+
+        let fullVerticalBudget = max(80.0, floor(screenBounds.height - 16.0))
+        let availableMaxCardH: CGFloat
+        if isRoot && dockEdge == .bottom && !anchorScreenRect.isEmpty {
+            let roomAboveDock = floor(screenBounds.maxY - (anchorScreenRect.maxY + 8.0) - 8.0)
+            availableMaxCardH = roomAboveDock >= 80.0
+                ? min(fullVerticalBudget, roomAboveDock)
+                : fullVerticalBudget
+        } else {
+            availableMaxCardH = fullVerticalBudget
+        }
+        let maxBodyH = max(32.0, availableMaxCardH - headerHeight - footerHeight)
+
+        let headerChrome: CGFloat = isRoot ? 118.0 : 54.0
+        let headerNeededW = ceil(measurer(titleText, headerFont)) + headerChrome
+
+        if isUnreadable {
+            let contentH: CGFloat = 96.0
+            let visBodyH = min(contentH, maxBodyH)
+            let desiredMinW = min(240.0, physicalMaxW)
+            let cardW = round(min(maxW, max(desiredMinW, max(minW, headerNeededW))))
+            return DynamicListCardMetrics(
+                cardWidth: cardW,
+                cardHeight: min(availableMaxCardH, headerHeight + visBodyH + footerHeight),
+                contentHeight: contentH,
+                visibleBodyHeight: visBodyH,
+                needsScroll: contentH > visBodyH + 0.5
+            )
+        }
+
+        let rendered = entries.prefix(maxPopoverRenderedItems)
+        if rendered.isEmpty {
+            let contentH: CGFloat = 58.0
+            let visBodyH = min(contentH, maxBodyH)
+            let desiredMinW = min(220.0, physicalMaxW)
+            let cardW = round(min(maxW, max(desiredMinW, max(minW, headerNeededW))))
+            return DynamicListCardMetrics(
+                cardWidth: cardW,
+                cardHeight: min(availableMaxCardH, headerHeight + visBodyH + footerHeight),
+                contentHeight: contentH,
+                visibleBodyHeight: visBodyH,
+                needsScroll: contentH > visBodyH + 0.5
+            )
+        }
+
+        let contentH = listPadY * 2 + CGFloat(rendered.count) * listRowHeight
+        let visBodyH = min(contentH, maxBodyH)
+        let needsScroll = contentH > visBodyH + 0.5
+        let scrollGutter: CGFloat = needsScroll ? 14.0 : 0.0
+
+        var maxRowNeededW: CGFloat = 0
+        for entry in rendered {
+            // 6+6 outer row inset + 30 left icon/gap + (24 chevron | 10 right pad) + 8 breathing room
+            let rowChrome: CGFloat = entry.isSubfolder ? 68.0 : 54.0
+            let needed = ceil(measurer(entry.displayName, rowFont)) + rowChrome + scrollGutter
+            if needed > maxRowNeededW {
+                maxRowNeededW = needed
+            }
+        }
+
+        let cardW = round(min(maxW, max(minW, max(headerNeededW, maxRowNeededW))))
+        return DynamicListCardMetrics(
+            cardWidth: cardW,
+            cardHeight: min(availableMaxCardH, headerHeight + visBodyH + footerHeight),
+            contentHeight: contentH,
+            visibleBodyHeight: visBodyH,
+            needsScroll: needsScroll
+        )
+    }
+
+    /// Pre-resolved metadata for a dragged source file so `draggingUpdated` at 60-120 Hz performs
+    /// zero filesystem/symlink resolution on the main thread.
+    struct ResolvedDragSource {
+        let url: URL
+        let standardizedURL: URL
+        let parentRealURL: URL
+        let isSymlink: Bool
+        let realURL: URL
+        let volumeID: NSObject?
+
+        init(
+            url: URL,
+            standardizedURL: URL,
+            parentRealURL: URL,
+            isSymlink: Bool,
+            realURL: URL,
+            volumeID: NSObject?
+        ) {
+            self.url = url
+            self.standardizedURL = standardizedURL
+            self.parentRealURL = parentRealURL
+            self.isSymlink = isSymlink
+            self.realURL = realURL
+            self.volumeID = volumeID
+        }
+
+        init(url: URL) {
+            self.url = url
+            let std = url.standardizedFileURL
+            self.standardizedURL = std
+            self.parentRealURL = std.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .volumeIdentifierKey])
+            let symlink = vals?.isSymbolicLink == true
+            self.isSymlink = symlink
+            self.realURL = symlink ? std : std.resolvingSymlinksInPath().standardizedFileURL
+            self.volumeID = vals?.volumeIdentifier as? NSObject
+        }
+    }
+
+    struct ResolvedDropDestination {
+        let url: URL
+        let standardizedURL: URL
+        let realURL: URL
+        let volumeID: NSObject?
+
+        init(url: URL, standardizedURL: URL, realURL: URL, volumeID: NSObject?) {
+            self.url = url
+            self.standardizedURL = standardizedURL
+            self.realURL = realURL
+            self.volumeID = volumeID
+        }
+
+        init(url: URL) {
+            self.url = url
+            let std = url.standardizedFileURL
+            self.standardizedURL = std
+            self.realURL = std.resolvingSymlinksInPath().standardizedFileURL
+            self.volumeID = try? url.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier as? NSObject
+        }
+    }
+
+    /// Filters dragged file URLs to those that can safely be moved/copied into `destFolderURL`.
+    /// Preserves symlink identity for the final path component (moving `/B/link -> /A/doc` into `/A`
+    /// is allowed and moves the link itself), while rejecting no-op same-parent drops and rejecting
+    /// dropping a real directory onto itself or into any of its own descendants (including via symlinks).
+    static func actionableDropURLs(
+        from resolvedSources: [ResolvedDragSource],
+        into destination: ResolvedDropDestination
+    ) -> [ResolvedDragSource] {
+        let destStd = destination.standardizedURL
+        let destReal = destination.realURL
+        let destRealPrefix = destReal.path.hasSuffix("/") ? destReal.path : destReal.path + "/"
+
+        return resolvedSources.filter { src in
+            guard src.url.isFileURL else { return false }
+            // Exact path self-drop or direct parent no-op (comparing resolved parent directory)
+            if src.standardizedURL == destStd { return false }
+            if src.standardizedURL.deletingLastPathComponent() == destStd { return false }
+            if src.parentRealURL == destReal { return false }
+
+            // For real (non-symlink) directories, forbid dropping into self or any descendant
+            if !src.isSymlink {
+                if src.realURL == destReal { return false }
+                let srcRealPrefix = src.realURL.path.hasSuffix("/") ? src.realURL.path : src.realURL.path + "/"
+                if destReal.path.hasPrefix(srcRealPrefix) || destRealPrefix == srcRealPrefix {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    static func actionableDropURLs(from sourceURLs: [URL], intoDestinationFolder destFolderURL: URL) -> [URL] {
+        let sources = sourceURLs.map { ResolvedDragSource(url: $0) }
+        let dest = ResolvedDropDestination(url: destFolderURL)
+        return actionableDropURLs(from: sources, into: dest).map { $0.url }
+    }
+
+    /// Returns true if hovering a subfolder while dragging may spring-load it open for navigation.
+    /// Unlike `actionableDropURLs`, this ALLOWS spring-loading the folder that directly contains
+    /// a dragged file (so the user can navigate back into `A` and drill into `A/C`), while still
+    /// forbidding spring-loading into a dragged real directory itself or its descendants.
+    static func canSpringLoad(
+        sources resolvedSources: [ResolvedDragSource],
+        into destination: ResolvedDropDestination
+    ) -> Bool {
+        guard !resolvedSources.isEmpty else { return false }
+        let destStd = destination.standardizedURL
+        let destReal = destination.realURL
+        let destRealPrefix = destReal.path.hasSuffix("/") ? destReal.path : destReal.path + "/"
+
+        for src in resolvedSources {
+            guard src.url.isFileURL else { continue }
+            if src.standardizedURL == destStd { return false }
+            if !src.isSymlink {
+                if src.realURL == destReal { return false }
+                let srcRealPrefix = src.realURL.path.hasSuffix("/") ? src.realURL.path : src.realURL.path + "/"
+                if destReal.path.hasPrefix(srcRealPrefix) || destRealPrefix == srcRealPrefix {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    static func canSpringLoad(sourceURLs: [URL], intoSubfolder targetFolderURL: URL) -> Bool {
+        canSpringLoad(
+            sources: sourceURLs.map { ResolvedDragSource(url: $0) },
+            into: ResolvedDropDestination(url: targetFolderURL)
+        )
+    }
+
+    /// Single source of truth for negotiating an `NSDragOperation` that obeys both AppKit's
+    /// `draggingSourceOperationMask` intersection contract and cross-volume copy semantics.
+    static func negotiatedDropOperation(
+        sourceMask: NSDragOperation,
+        optionHeld: Bool,
+        isCrossVolume: Bool
+    ) -> NSDragOperation {
+        let wantsCopy = optionHeld || isCrossVolume || (!sourceMask.contains(.move) && sourceMask.contains(.copy))
+        if wantsCopy {
+            return sourceMask.contains(.copy) ? .copy : []
+        }
+        if sourceMask.contains(.move) {
+            return .move
+        }
+        if sourceMask.contains(.copy) {
+            return .copy
+        }
+        return []
+    }
+
+    /// Negotiates ONE uniform `NSDragOperation` for an entire batch of actionable sources into `destination`.
+    /// If ANY file in the batch originates on another volume, the entire batch negotiates `.copy` (never
+    /// announcing `.copy` while executing `moveItem` on same-volume items in the same drop!).
+    static func negotiateBatchDropOperation(
+        actionableSources: [ResolvedDragSource],
+        destination: ResolvedDropDestination,
+        sourceMask: NSDragOperation,
+        optionHeld: Bool
+    ) -> NSDragOperation {
+        guard !actionableSources.isEmpty else { return [] }
+        let anyCrossVolume: Bool
+        if let destVol = destination.volumeID {
+            anyCrossVolume = actionableSources.contains { src in
+                guard let srcVol = src.volumeID else { return false }
+                return srcVol != destVol
+            }
+        } else {
+            anyCrossVolume = false
+        }
+        return negotiatedDropOperation(
+            sourceMask: sourceMask,
+            optionHeld: optionHeld,
+            isCrossVolume: anyCrossVolume
+        )
+    }
+
     /// Computes screen-space placement for a cascading child List panel beside `parentCardFrame`,
     /// aligned horizontally with `anchorRowFrame` so sliding straight across enters item 0 cleanly.
-    /// Automatically flips direction (`right <-> left`) when approaching the display border, avoids
-    /// completely eclipsing any open ancestor card in `ancestorCardFrames`, and clamps the full
-    /// `windowFrame` (including `shadowPad`) strictly inside `screenFrame`.
+    /// Automatically flips direction (`right <-> left`) when approaching the display border, preserves
+    /// cumulative accessible strips on open ancestors (compressing dynamic width down to `minDynamicWidth`
+    /// when needed on narrow displays), recomputes final facing direction after placement, and clamps
+    /// the full `windowFrame` (including `shadowPad`) strictly inside `screenFrame`.
     static func cascadeChildPlacement(
         parentCardFrame: NSRect,
         anchorRowFrame: NSRect,
@@ -106,76 +400,71 @@ enum FolderStackEngine {
         shadowPad: CGFloat = 0.0,
         preferredDirection: CascadeHorizontalDirection,
         screenFrame: NSRect,
-        ancestorCardFrames: [NSRect] = []
+        ancestorCardFrames: [NSRect] = [],
+        minDynamicWidth: CGFloat? = nil
     ) -> CascadeChildPlacement {
         let gap: CGFloat = 2.0
         let edgeMargin: CGFloat = 6.0
 
-        let totalWindowW = childCardSize.width + shadowPad * 2
-        let totalWindowH = childCardSize.height + shadowPad * 2
-        let marginX = min(edgeMargin, max(0, floor((screenFrame.width - totalWindowW) / 2)))
-        let marginY = min(edgeMargin, max(0, floor((screenFrame.height - totalWindowH) / 2)))
+        func solveForWidth(_ requestedCardW: CGFloat) -> (cardX: CGFloat, cardW: CGFloat, cardY: CGFloat, obscured: Int, cappedMinStrip: CGFloat, distToIdeal: CGFloat) {
+            let maxPhysicalCardW = max(80.0, floor(screenFrame.width - shadowPad * 2))
+            let cardW = min(requestedCardW, maxPhysicalCardW)
+            let totalWindowW = cardW + shadowPad * 2
+            let totalWindowH = childCardSize.height + shadowPad * 2
+            let marginX = min(edgeMargin, max(0, floor((screenFrame.width - totalWindowW) / 2)))
+            let marginY = min(edgeMargin, max(0, floor((screenFrame.height - totalWindowH) / 2)))
 
-        let minWindowX = screenFrame.minX + marginX
-        let maxWindowX = max(minWindowX, screenFrame.maxX - marginX - totalWindowW)
-        let minCardX = minWindowX + shadowPad
-        let maxCardX = maxWindowX + shadowPad
+            let minWindowX = screenFrame.minX + marginX
+            let maxWindowX = max(minWindowX, screenFrame.maxX - marginX - totalWindowW)
+            let minCardX = minWindowX + shadowPad
+            let maxCardX = maxWindowX + shadowPad
 
-        let minWindowY = screenFrame.minY + marginY
-        let maxWindowY = max(minWindowY, screenFrame.maxY - marginY - totalWindowH)
-        let minCardY = minWindowY + shadowPad
-        let maxCardY = maxWindowY + shadowPad
+            let minWindowY = screenFrame.minY + marginY
+            let maxWindowY = max(minWindowY, screenFrame.maxY - marginY - totalWindowH)
+            let minCardY = minWindowY + shadowPad
+            let maxCardY = maxWindowY + shadowPad
 
-        // Align the first row of the child card (just below childHeaderHeight + top padding) with anchorRowFrame.maxY
-        let idealCardMaxY = anchorRowFrame.maxY + childHeaderHeight + 6.0
-        let rawCardY = idealCardMaxY - childCardSize.height
-        let clampedCardY = round(min(max(rawCardY, minCardY), maxCardY))
+            let idealCardMaxY = anchorRowFrame.maxY + childHeaderHeight + 6.0
+            let rawCardY = idealCardMaxY - childCardSize.height
+            let clampedCardY = round(min(max(rawCardY, minCardY), maxCardY))
 
-        let rightX = parentCardFrame.maxX + gap
-        let leftX = parentCardFrame.minX - gap - childCardSize.width
-        let rightFits = rightX <= maxCardX + 0.5
-        let leftFits = leftX >= minCardX - 0.5
+            let rightX = parentCardFrame.maxX + gap
+            let leftX = parentCardFrame.minX - gap - cardW
+            let rightFits = rightX <= maxCardX + 0.5
+            let leftFits = leftX >= minCardX - 0.5
 
-        let chosenDir: CascadeHorizontalDirection
-        let rawCardX: CGFloat
-        switch preferredDirection {
-        case .right:
-            if rightFits {
-                chosenDir = .right
-                rawCardX = rightX
-            } else if leftFits {
-                chosenDir = .left
-                rawCardX = leftX
-            } else {
-                let roomRight = screenFrame.maxX - parentCardFrame.maxX
-                let roomLeft = parentCardFrame.minX - screenFrame.minX
-                chosenDir = roomLeft > roomRight ? .left : .right
-                rawCardX = chosenDir == .right ? rightX : leftX
+            let rawCardX: CGFloat
+            switch preferredDirection {
+            case .right:
+                if rightFits {
+                    rawCardX = rightX
+                } else if leftFits {
+                    rawCardX = leftX
+                } else {
+                    let roomRight = screenFrame.maxX - parentCardFrame.maxX
+                    let roomLeft = parentCardFrame.minX - screenFrame.minX
+                    rawCardX = (roomLeft > roomRight) ? leftX : rightX
+                }
+            case .left:
+                if leftFits {
+                    rawCardX = leftX
+                } else if rightFits {
+                    rawCardX = rightX
+                } else {
+                    let roomRight = screenFrame.maxX - parentCardFrame.maxX
+                    let roomLeft = parentCardFrame.minX - screenFrame.minX
+                    rawCardX = (roomRight > roomLeft) ? rightX : leftX
+                }
             }
-        case .left:
-            if leftFits {
-                chosenDir = .left
-                rawCardX = leftX
-            } else if rightFits {
-                chosenDir = .right
-                rawCardX = rightX
-            } else {
-                let roomRight = screenFrame.maxX - parentCardFrame.maxX
-                let roomLeft = parentCardFrame.minX - screenFrame.minX
-                chosenDir = roomRight > roomLeft ? .right : .left
-                rawCardX = chosenDir == .right ? rightX : leftX
+
+            var clampedCardX = round(min(max(rawCardX, minCardX), maxCardX))
+
+            if ancestorCardFrames.isEmpty {
+                return (clampedCardX, cardW, clampedCardY, 0, minVisibleAncestorStrip, abs(clampedCardX - rawCardX))
             }
-        }
 
-        var clampedCardX = round(min(max(rawCardX, minCardX), maxCardX))
-
-        // If a direction flip or clamp would cumulatively eclipse any open ancestor card (leaving
-        // < minVisibleAncestorStrip uncovered after subtracting all higher-depth cards + this child),
-        // pick the best parent-attached horizontal position (hard adjacency constraint: gapToParent <= gap + 1)
-        // that maximizes cumulative ancestor visibility while staying strictly within `screenFrame`.
-        if !ancestorCardFrames.isEmpty {
             let strip = minVisibleAncestorStrip
-            let attachMinX = max(minCardX, round(parentCardFrame.minX - gap - childCardSize.width))
+            let attachMinX = max(minCardX, round(parentCardFrame.minX - gap - cardW))
             let attachMaxX = min(maxCardX, round(parentCardFrame.maxX + gap))
 
             func subtractInterval(_ segments: [(CGFloat, CGFloat)], cutStart: CGFloat, cutEnd: CGFloat) -> [(CGFloat, CGFloat)] {
@@ -184,12 +473,8 @@ enum FolderStackEngine {
                     if cutEnd <= a || cutStart >= b {
                         next.append((a, b))
                     } else {
-                        if cutStart > a {
-                            next.append((a, cutStart))
-                        }
-                        if cutEnd < b {
-                            next.append((cutEnd, b))
-                        }
+                        if cutStart > a { next.append((a, cutStart)) }
+                        if cutEnd < b { next.append((cutEnd, b)) }
                     }
                 }
                 return next
@@ -198,7 +483,6 @@ enum FolderStackEngine {
             func cumulativeExposedStrip(ofIndex idx: Int, adding child: NSRect) -> CGFloat {
                 let anc = ancestorCardFrames[idx]
                 var visibleSegments: [(CGFloat, CGFloat)] = [(anc.minX, anc.maxX)]
-                // Subtract all higher-depth ancestors (j > idx) that overlap vertically with `anc`
                 if idx + 1 < ancestorCardFrames.count {
                     for higher in ancestorCardFrames[(idx + 1)...] {
                         if higher.maxY > anc.minY + 4.0 && higher.minY < anc.maxY - 4.0 {
@@ -206,7 +490,6 @@ enum FolderStackEngine {
                         }
                     }
                 }
-                // Subtract the candidate new child if it overlaps vertically with `anc`
                 if child.maxY > anc.minY + 4.0 && child.minY < anc.maxY - 4.0 {
                     visibleSegments = subtractInterval(visibleSegments, cutStart: child.minX, cutEnd: child.maxX)
                 }
@@ -214,7 +497,7 @@ enum FolderStackEngine {
             }
 
             func evaluation(for candidateX: CGFloat) -> (obscured: Int, cappedMinStrip: CGFloat, distToIdeal: CGFloat) {
-                let rect = NSRect(x: candidateX, y: clampedCardY, width: childCardSize.width, height: childCardSize.height)
+                let rect = NSRect(x: candidateX, y: clampedCardY, width: cardW, height: childCardSize.height)
                 var obscured = 0
                 var minExp = CGFloat.greatestFiniteMagnitude
                 for idx in 0..<ancestorCardFrames.count {
@@ -227,32 +510,31 @@ enum FolderStackEngine {
                 return (obscured, min(minExp, strip), abs(candidateX - rawCardX))
             }
 
-            // Ensure initial candidate itself respects parent-attachment whenever feasible on screen
             if attachMinX <= attachMaxX {
                 clampedCardX = min(max(clampedCardX, attachMinX), attachMaxX)
             }
 
             let initialEval = evaluation(for: clampedCardX)
+            var bestX = clampedCardX
+            var bestEval = initialEval
+
             if initialEval.obscured > 0 && attachMinX <= attachMaxX {
                 var rawCandidates: [CGFloat] = [
                     clampedCardX,
                     parentCardFrame.minX + strip,
-                    parentCardFrame.maxX - strip - childCardSize.width,
+                    parentCardFrame.maxX - strip - cardW,
                     attachMinX,
                     attachMaxX
                 ]
                 for anc in ancestorCardFrames {
                     rawCandidates.append(anc.minX + strip)
-                    rawCandidates.append(anc.maxX - strip - childCardSize.width)
+                    rawCandidates.append(anc.maxX - strip - cardW)
                     rawCandidates.append(anc.maxX + gap)
-                    rawCandidates.append(anc.minX - gap - childCardSize.width)
+                    rawCandidates.append(anc.minX - gap - cardW)
                 }
 
-                var bestX = clampedCardX
-                var bestEval = initialEval
                 for raw in rawCandidates {
                     let candX = round(min(max(raw, minCardX), maxCardX))
-                    // Hard adjacency invariant: never detach child across a gap from its immediate parent
                     guard candX >= attachMinX - 0.5 && candX <= attachMaxX + 0.5 else { continue }
                     let ev = evaluation(for: candX)
                     let better: Bool
@@ -268,18 +550,62 @@ enum FolderStackEngine {
                         bestEval = ev
                     }
                 }
-                clampedCardX = bestX
+            }
+            return (bestX, cardW, clampedCardY, bestEval.obscured, bestEval.cappedMinStrip, bestEval.distToIdeal)
+        }
+
+        var chosen = solveForWidth(childCardSize.width)
+
+        // If dynamic width obscures an ancestor on a narrow monitor, compress width down toward
+        // `minDynamicWidth` (preferring the widest width that minimizes obscured ancestors).
+        if chosen.obscured > 0, let minW = minDynamicWidth, childCardSize.width > minW + 1.0 {
+            let roomRight = floor((screenFrame.maxX - edgeMargin - shadowPad) - (parentCardFrame.maxX + gap))
+            let roomLeft = floor((parentCardFrame.minX - gap) - (screenFrame.minX + edgeMargin + shadowPad))
+            var widthCandidates: [CGFloat] = [
+                roomRight,
+                roomLeft,
+                round((childCardSize.width + minW) * 0.5),
+                minW
+            ]
+            // Prefer wider cards first among equally good obscured counts
+            widthCandidates = Array(Set(widthCandidates.map { round(min(childCardSize.width, max(minW, $0))) }))
+                .filter { $0 < childCardSize.width - 0.5 }
+                .sorted(by: >)
+
+            for candW in widthCandidates {
+                let alt = solveForWidth(candW)
+                let better: Bool
+                if alt.obscured != chosen.obscured {
+                    better = alt.obscured < chosen.obscured
+                } else if alt.obscured > 0 && abs(alt.cappedMinStrip - chosen.cappedMinStrip) > 1.0 {
+                    better = alt.cappedMinStrip > chosen.cappedMinStrip
+                } else {
+                    better = false
+                }
+                if better {
+                    chosen = alt
+                }
             }
         }
 
-        let cardFrame = NSRect(x: clampedCardX, y: clampedCardY, width: childCardSize.width, height: childCardSize.height)
+        let cardFrame = NSRect(x: chosen.cardX, y: chosen.cardY, width: chosen.cardW, height: childCardSize.height)
         let windowFrame = NSRect(
             x: cardFrame.minX - shadowPad,
             y: cardFrame.minY - shadowPad,
-            width: totalWindowW,
-            height: totalWindowH
+            width: chosen.cardW + shadowPad * 2,
+            height: childCardSize.height + shadowPad * 2
         )
-        return CascadeChildPlacement(windowFrame: windowFrame, cardFrame: cardFrame, direction: chosenDir)
+        // Recompute actual facing direction AFTER any collision nudging so the diagonal safe triangle
+        // always targets the real edge between parent and child!
+        let finalDirection: CascadeHorizontalDirection
+        if cardFrame.minX >= parentCardFrame.maxX - 1.0 {
+            finalDirection = .right
+        } else if cardFrame.maxX <= parentCardFrame.minX + 1.0 {
+            finalDirection = .left
+        } else {
+            finalDirection = (cardFrame.midX >= parentCardFrame.midX) ? .right : .left
+        }
+        return CascadeChildPlacement(windowFrame: windowFrame, cardFrame: cardFrame, direction: finalDirection)
     }
 
     /// Classic diagonal safe-triangle test so moving diagonally from an active parent row toward its open
@@ -735,7 +1061,10 @@ final class DraggableStackItemControl: NSView, NSDraggingSource {
         dragItem.setDraggingFrame(dragFrame, contents: icon)
 
         onHoverChange?(false)
-        FolderStackController.shared.prepareForOutgoingFileDrag()
+        FolderStackController.shared.prepareForOutgoingFileDrag(
+            sourceURLs: [fileURL],
+            sourcePanel: window as? FolderStackPanel
+        )
         let session = beginDraggingSession(with: [dragItem], event: initialEvent, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
     }
@@ -745,16 +1074,105 @@ final class DraggableStackItemControl: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
-        FolderStackController.shared.didBeginOutgoingFileDrag()
+        FolderStackController.shared.didBeginOutgoingFileDrag(at: screenPoint)
     }
 
     func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        FolderStackController.shared.handleOutgoingFileDragMoved(to: screenPoint)
         MultiScreenController.shared.syncMousePassthroughNow()
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         FolderStackController.shared.didEndOutgoingFileDrag()
         MultiScreenController.shared.syncMousePassthroughNow()
+    }
+}
+
+// MARK: - Drag-Destination HUD Card View (Supports Spring-Loaded Cascade Drop Within MultiScreenDock)
+
+private final class FolderStackDropCardView: NSVisualEffectView {
+    let depth: Int
+    let folderURL: URL
+    weak var scrollView: NSScrollView?
+    var rowViews: [DraggableStackItemControl] = []
+
+    var onDragHoverUpdate: ((_ depth: Int, _ folderURL: URL, _ hoveredSubfolderRow: DraggableStackItemControl?, _ sender: NSDraggingInfo) -> NSDragOperation)?
+    var onDragHoverExit: ((_ depth: Int) -> Void)?
+    var onDragPerformDrop: ((_ depth: Int, _ folderURL: URL, _ targetSubfolderRow: DraggableStackItemControl?, _ sender: NSDraggingInfo) -> Bool)?
+
+    private var isCardDropHighlighted = false
+
+    init(frame: NSRect, depth: Int, folderURL: URL, acceptsDrops: Bool) {
+        self.depth = depth
+        self.folderURL = folderURL
+        super.init(frame: frame)
+        if acceptsDrops {
+            registerForDraggedTypes([.fileURL])
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setCardDropHighlight(_ highlighted: Bool) {
+        guard isCardDropHighlighted != highlighted else { return }
+        isCardDropHighlighted = highlighted
+        layer?.borderWidth = highlighted ? 2.0 : 0.85
+        layer?.borderColor = highlighted
+            ? NSColor.controlAccentColor.withAlphaComponent(0.95).cgColor
+            : NSColor.white.withAlphaComponent(0.24).cgColor
+    }
+
+    private func subfolderRow(atWindowPoint winPt: NSPoint) -> DraggableStackItemControl? {
+        if let sv = scrollView {
+            let ptInClip = sv.contentView.convert(winPt, from: nil)
+            guard sv.contentView.bounds.contains(ptInClip) else { return nil }
+        }
+        for row in rowViews {
+            guard let entry = row.entry, entry.isSubfolder else { continue }
+            let ptInRow = row.convert(winPt, from: nil)
+            if row.bounds.contains(ptInRow) {
+                return row
+            }
+        }
+        return nil
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard FolderStackController.isInternalFolderDropSupported else { return [] }
+        let row = subfolderRow(atWindowPoint: sender.draggingLocation)
+        return onDragHoverUpdate?(depth, folderURL, row, sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard FolderStackController.isInternalFolderDropSupported else { return [] }
+        let row = subfolderRow(atWindowPoint: sender.draggingLocation)
+        return onDragHoverUpdate?(depth, folderURL, row, sender) ?? []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        setCardDropHighlight(false)
+        onDragHoverExit?(depth)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard FolderStackController.isInternalFolderDropSupported else { return false }
+        let row = subfolderRow(atWindowPoint: sender.draggingLocation)
+        let op = onDragHoverUpdate?(depth, folderURL, row, sender) ?? []
+        return !op.isEmpty
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard FolderStackController.isInternalFolderDropSupported else { return false }
+        setCardDropHighlight(false)
+        let row = subfolderRow(atWindowPoint: sender.draggingLocation)
+        return onDragPerformDrop?(depth, folderURL, row, sender) ?? false
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        setCardDropHighlight(false)
+        onDragHoverExit?(depth)
     }
 }
 
@@ -834,9 +1252,30 @@ final class FolderStackPanel: NSPanel {
 final class FolderStackController {
     static let shared = FolderStackController()
 
+    /// Mac App Store sandbox only carries `files.user-selected.read-only`, so internal move/copy drops
+    /// into arbitrary folders are strictly disabled in sandboxed/MAS builds (matching `DockTileView`).
+    static var isInternalFolderDropSupported: Bool {
+        !DockSettings.effectiveIsSandboxed && !DockSettings.effectiveIsAppStoreBuild
+    }
+
+    enum RootPresentationTrigger {
+        case click
+        case hoverSwitch
+        case hoverOpen
+    }
+
+    private struct PendingRootLoad {
+        let token: Int
+        let folderURL: URL
+        weak var barPanel: DockBarPanel?
+        weak var sourceTile: DockTileView?
+        var trigger: RootPresentationTrigger
+    }
+
     private enum CascadeExpandTrigger {
         case hover
         case click
+        case springLoad
     }
 
     private struct PendingCascadeLoad {
@@ -905,7 +1344,24 @@ final class FolderStackController {
     private weak var currentScreen: NSScreen?
     private var sessionStyleOverride: DockStackStyle?
     private(set) var isDraggingFile = false
+    private(set) var isExternalFadeActive = false
     private var didConfirmDragSessionStart = false
+    private var dragSourcePanel: FolderStackPanel?
+    private var detachedDragSourcePanels: [FolderStackPanel] = []
+    private var draggedSourceURLs: [URL] = []
+    private var dragSessionNonce: Int = 0
+    private var cachedDragSequenceNumber: Int?
+    private var cachedPasteboardURLs: [URL] = []
+    private var cachedResolvedSources: [FolderStackEngine.ResolvedDragSource]?
+    private var cachedResolvedDestinations: [URL: FolderStackEngine.ResolvedDropDestination] = [:]
+    private var pendingDestResolutions: Set<URL> = []
+    private var dragOutsideFadeWorkItem: DispatchWorkItem?
+    private var springLoadWorkItem: DispatchWorkItem?
+    private var springLoadTarget: (depth: Int, url: URL?)?
+    private var activeDragDropHighlightRow: (depth: Int, url: URL)?
+    private weak var activeDragDropHighlightCard: FolderStackDropCardView?
+    private var isFanSession = false
+    private var pendingRootLoad: PendingRootLoad?
 
     // Cascading List hover state (depth 0 = root `panel`, depth 1..N = `cascadeLevels`)
     private var isInListCascadeMode = false
@@ -944,7 +1400,7 @@ final class FolderStackController {
     }
 
     var isVisible: Bool {
-        panel?.isVisible == true && !isDraggingFile
+        panel?.isVisible == true && !isExternalFadeActive
     }
 
     func isPresented(for folderURL: URL, on barPanel: DockBarPanel?) -> Bool {
@@ -953,27 +1409,141 @@ final class FolderStackController {
     }
 
     /// Keeps all stack panels and their `DraggableStackItemControl` (`NSDraggingSource`) alive in memory and
-    /// attached to valid `NSWindow`s for the full duration of a cross-monitor drag, while fading them out
-    /// and making them mouse-transparent so any window underneath can accept the drop.
-    func prepareForOutgoingFileDrag() {
+    /// attached to valid `NSWindow`s for the full duration of a drag. In List/Grid card views, panels remain
+    /// visible and interactive for spring-loaded internal drops within MultiScreenDock, and automatically fade
+    /// out once the pointer drags outside the stack toward Finder or another app/monitor.
+    func prepareForOutgoingFileDrag(sourceURLs: [URL] = [], sourcePanel: FolderStackPanel? = nil) {
         isDraggingFile = true
+        isExternalFadeActive = false
         didConfirmDragSessionStart = false
+        dragSessionNonce &+= 1
+        let capturedNonce = dragSessionNonce
+        draggedSourceURLs = sourceURLs
+        cachedDragSequenceNumber = nil
+        cachedPasteboardURLs = sourceURLs
+        cachedResolvedSources = nil
+        cachedResolvedDestinations.removeAll()
+        pendingDestResolutions.removeAll()
+        dragSourcePanel = sourcePanel
         cancelPendingCascadeHover()
+        cancelSpringLoadTimer()
+        dragOutsideFadeWorkItem?.cancel()
+        dragOutsideFadeWorkItem = nil
         cascadeCancellation.invalidate()
         pendingCascadeLoad = nil
         removeClickOutsideMonitors()
 
+        if Self.isInternalFolderDropSupported && !sourceURLs.isEmpty {
+            let destsToWarm = allVisibleDropCandidateURLs()
+            ioQueue.async { [weak self] in
+                let resolvedSources = sourceURLs.map { FolderStackEngine.ResolvedDragSource(url: $0) }
+                var resolvedDests: [URL: FolderStackEngine.ResolvedDropDestination] = [:]
+                for u in destsToWarm {
+                    resolvedDests[u] = FolderStackEngine.ResolvedDropDestination(url: u)
+                }
+                DispatchQueue.main.async {
+                    guard let self = self, self.isDraggingFile, self.dragSessionNonce == capturedNonce else { return }
+                    self.cachedResolvedSources = resolvedSources
+                    for (k, v) in resolvedDests {
+                        self.cachedResolvedDestinations[k] = v
+                    }
+                }
+            }
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-            guard let self = self, self.isDraggingFile, !self.didConfirmDragSessionStart else { return }
+            guard let self = self, self.isDraggingFile, self.dragSessionNonce == capturedNonce, !self.didConfirmDragSessionStart else { return }
             // Safety recovery if AppKit aborted drag startup before `willBeginAt`
             self.isDraggingFile = false
+            self.isExternalFadeActive = false
+            self.dragSourcePanel = nil
+            self.draggedSourceURLs.removeAll()
+            self.clearDragMetadataCache()
+            self.closeDetachedDragSourcePanels()
             self.dismiss(animated: false)
         }
     }
 
-    func didBeginOutgoingFileDrag() {
+    private func allVisibleDropCandidateURLs() -> [URL] {
+        var urls: [URL] = []
+        if let root = navigationStack.last?.url ?? rootFolderURL {
+            urls.append(root)
+        }
+        for level in cascadeLevels {
+            urls.append(level.folderURL)
+        }
+        return urls
+    }
+
+    private func clearDragMetadataCache() {
+        cachedDragSequenceNumber = nil
+        cachedPasteboardURLs.removeAll()
+        cachedResolvedSources = nil
+        cachedResolvedDestinations.removeAll()
+        pendingDestResolutions.removeAll()
+    }
+
+    func didBeginOutgoingFileDrag(at screenPoint: NSPoint = NSEvent.mouseLocation) {
         isDraggingFile = true
         didConfirmDragSessionStart = true
+        if isFanSession || !Self.isInternalFolderDropSupported {
+            // Fan view has no folder drop cards, and sandboxed MAS builds cannot move/copy into folders;
+            // fade out immediately so external targets underneath accept the drag seamlessly.
+            fadePanelsOutForExternalDrag()
+            return
+        }
+        // Direct/Homebrew List & Grid card views: keep stack panels visible and interactive so user can
+        // drag & spring-load across nested folders inside MultiScreenDock!
+        handleOutgoingFileDragMoved(to: screenPoint)
+    }
+
+    func handleOutgoingFileDragMoved(to screenPoint: NSPoint) {
+        guard isDraggingFile, !isExternalFadeActive else { return }
+
+        let margin: CGFloat = 32.0
+        let insideAnyStackPanel = allOpenPanels.contains { win in
+            win.isVisible && win.frame.insetBy(dx: -margin, dy: -margin).contains(screenPoint)
+        }
+        let insideDockBar = activeBarPanel?.frame.insetBy(dx: -12.0, dy: -12.0).contains(screenPoint) == true
+
+        if insideAnyStackPanel || insideDockBar {
+            dragOutsideFadeWorkItem?.cancel()
+            dragOutsideFadeWorkItem = nil
+            return
+        }
+
+        // Pointer left all open stack panels (and Dock bar): after brief 180 ms grace for fast diagonal moves,
+        // fade the stack out so windows underneath (Finder, Chrome, Slack, etc.) can accept the drop cleanly.
+        guard dragOutsideFadeWorkItem == nil else { return }
+        let capturedSession = sessionGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self,
+                  self.isDraggingFile,
+                  !self.isExternalFadeActive,
+                  self.sessionGeneration == capturedSession else {
+                return
+            }
+            self.dragOutsideFadeWorkItem = nil
+            let livePt = NSEvent.mouseLocation
+            let stillInside = self.allOpenPanels.contains { win in
+                win.isVisible && win.frame.insetBy(dx: -margin, dy: -margin).contains(livePt)
+            } || (self.activeBarPanel?.frame.insetBy(dx: -12.0, dy: -12.0).contains(livePt) == true)
+            if !stillInside {
+                self.fadePanelsOutForExternalDrag()
+            }
+        }
+        dragOutsideFadeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    private func fadePanelsOutForExternalDrag() {
+        guard !isExternalFadeActive else { return }
+        isExternalFadeActive = true
+        cancelSpringLoadTimer()
+        clearInternalDragDropHighlights()
+        cascadeCancellation.invalidate()
+        pendingCascadeLoad = nil
+
         let panels = allOpenPanels
         guard !panels.isEmpty else { return }
         for win in panels {
@@ -990,9 +1560,45 @@ final class FolderStackController {
 
     func didEndOutgoingFileDrag() {
         isDraggingFile = false
+        isExternalFadeActive = false
         didConfirmDragSessionStart = false
+        dragSessionNonce &+= 1
+        dragOutsideFadeWorkItem?.cancel()
+        dragOutsideFadeWorkItem = nil
+        cancelSpringLoadTimer()
+        clearInternalDragDropHighlights()
+        clearDragMetadataCache()
+        dragSourcePanel = nil
+        draggedSourceURLs.removeAll()
         DispatchQueue.main.async { [weak self] in
-            self?.dismiss(animated: false)
+            guard let self = self else { return }
+            self.closeDetachedDragSourcePanels()
+            self.dismiss(animated: false)
+        }
+    }
+
+    private func closeDetachedDragSourcePanels() {
+        guard !detachedDragSourcePanels.isEmpty else { return }
+        let panels = detachedDragSourcePanels
+        detachedDragSourcePanels.removeAll()
+        for win in panels {
+            win.orderOut(nil)
+            win.close()
+        }
+    }
+
+    private func cancelSpringLoadTimer() {
+        springLoadWorkItem?.cancel()
+        springLoadWorkItem = nil
+        springLoadTarget = nil
+    }
+
+    private func clearInternalDragDropHighlights() {
+        activeDragDropHighlightCard?.setCardDropHighlight(false)
+        activeDragDropHighlightCard = nil
+        if let prev = activeDragDropHighlightRow {
+            activeDragDropHighlightRow = nil
+            refreshRowHighlights(atDepth: prev.depth)
         }
     }
 
@@ -1008,11 +1614,95 @@ final class FolderStackController {
             dismiss(animated: true)
             return
         }
+        presentFolder(
+            folderURL: folderURL,
+            title: title,
+            dockConfig: dockConfig,
+            anchorScreenRect: anchorScreenRect,
+            on: screen,
+            barPanel: barPanel,
+            sourceTile: nil,
+            trigger: .click,
+            animateInitialReveal: true
+        )
+    }
+
+    /// Non-toggling presentation triggered by hovering a root folder tile on the Dock bar
+    /// (either when switching between pinned folders while a stack is open, or when
+    /// `hoverOpensFolderStacks` is enabled). Never steals focus to Finder if reading fails.
+    func presentFromHover(
+        folderURL: URL,
+        title: String,
+        dockConfig: DockFolderStackConfig?,
+        anchorScreenRect: NSRect,
+        on screen: NSScreen?,
+        barPanel: DockBarPanel?,
+        sourceTile: DockTileView? = nil,
+        isSwitchingOpenStack: Bool = false
+    ) {
+        guard !isDraggingFile else { return }
+        if isPresented(for: folderURL, on: barPanel) {
+            return
+        }
+        presentFolder(
+            folderURL: folderURL,
+            title: title,
+            dockConfig: dockConfig,
+            anchorScreenRect: anchorScreenRect,
+            on: screen,
+            barPanel: barPanel,
+            sourceTile: sourceTile,
+            trigger: isSwitchingOpenStack ? .hoverSwitch : .hoverOpen,
+            animateInitialReveal: !isVisible
+        )
+    }
+
+    /// Cancels an in-flight hover-initiated directory enumeration for `barPanel` (never cancelling click loads).
+    func cancelPendingHoverPresentation(for barPanel: DockBarPanel) {
+        guard let pending = pendingRootLoad,
+              pending.trigger != .click,
+              pending.barPanel === barPanel else {
+            return
+        }
+        pendingRootLoad = nil
+        directoryCancellation.invalidate()
+    }
+
+    private func presentFolder(
+        folderURL: URL,
+        title: String,
+        dockConfig: DockFolderStackConfig?,
+        anchorScreenRect: NSRect,
+        on screen: NSScreen?,
+        barPanel: DockBarPanel?,
+        sourceTile: DockTileView?,
+        trigger: RootPresentationTrigger,
+        animateInitialReveal: Bool
+    ) {
+        let stdFolderURL = folderURL.standardizedFileURL
+
+        // Deduplicate identical in-flight root read (upgrading hover -> click if user clicked mid-load)
+        if var existing = pendingRootLoad,
+           existing.folderURL.standardizedFileURL == stdFolderURL,
+           existing.barPanel === barPanel {
+            if trigger == .click && existing.trigger != .click {
+                existing.trigger = .click
+                pendingRootLoad = existing
+            }
+            return
+        }
 
         // Enumerate directory on a background queue with cancellation token so huge/network folders never freeze the main thread
         let cfg = dockConfig ?? DockFolderStackConfig.parse(from: [:], folderURL: folderURL)
         let cancelBox = directoryCancellation
         let token = cancelBox.advance()
+        pendingRootLoad = PendingRootLoad(
+            token: token,
+            folderURL: stdFolderURL,
+            barPanel: barPanel,
+            sourceTile: sourceTile,
+            trigger: trigger
+        )
 
         ioQueue.async { [weak self] in
             guard cancelBox.isCurrent(token) else { return }
@@ -1020,11 +1710,42 @@ final class FolderStackController {
                 try FolderStackEngine.readDirectoryEntries(at: folderURL, sortOrder: cfg.sortOrder)
             }
             DispatchQueue.main.async {
-                guard let self = self, cancelBox.isCurrent(token) else { return }
+                guard let self = self,
+                      !self.isDraggingFile,
+                      cancelBox.isCurrent(token),
+                      let activeLoad = self.pendingRootLoad,
+                      activeLoad.token == token else {
+                    return
+                }
+                self.pendingRootLoad = nil
+                let effectiveTrigger = activeLoad.trigger
+
+                // Revalidate hover intent, bar state, setting, and live cursor inside originating tile!
+                if effectiveTrigger != .click {
+                    guard let bar = activeLoad.barPanel,
+                          bar.isRevealed,
+                          !bar.isContextMenuOpen else {
+                        return
+                    }
+                    if effectiveTrigger == .hoverSwitch {
+                        guard bar.isFolderStackOpen else { return }
+                    } else {
+                        guard DockSettings.shared.hoverOpensFolderStacks || bar.isFolderStackOpen else { return }
+                    }
+                    if let tile = activeLoad.sourceTile {
+                        let liveWinPt = bar.convertPoint(fromScreen: NSEvent.mouseLocation)
+                        let ptInTile = tile.convert(liveWinPt, from: nil)
+                        guard tile.bounds.contains(ptInTile) else { return }
+                    }
+                }
+
                 switch result {
                 case .failure:
-                    self.dismiss(animated: false)
-                    self.openInFinder(folderURL)
+                    if effectiveTrigger == .click {
+                        self.dismiss(animated: false)
+                        self.openInFinder(folderURL)
+                    }
+                    // On hover failure: never activate Finder or steal focus; leave existing stack/Dock intact!
                 case .success(let entries):
                     self.dismiss(animated: false)
                     self.installWorkspaceObserversIfNeeded()
@@ -1038,7 +1759,7 @@ final class FolderStackController {
                     self.currentScreen = screen ?? NSScreen.main
                     self.sessionStyleOverride = nil
 
-                    self.renderCurrentFolder(preloadedEntries: entries, animated: true)
+                    self.renderCurrentFolder(preloadedEntries: entries, animated: animateInitialReveal)
                     self.installClickOutsideMonitors()
                 }
             }
@@ -1048,12 +1769,18 @@ final class FolderStackController {
     func dismiss(animated: Bool) {
         guard !isDraggingFile else { return }
         sessionGeneration &+= 1
+        pendingRootLoad = nil
         directoryCancellation.invalidate()
         cascadeCancellation.invalidate()
         cancelPendingCascadeHover()
+        cancelSpringLoadTimer()
+        clearInternalDragDropHighlights()
+        dragOutsideFadeWorkItem?.cancel()
+        dragOutsideFadeWorkItem = nil
         pendingCascadeLoad = nil
         clearSafeTriangleState()
         isInListCascadeMode = false
+        isFanSession = false
         rootExpandedEntryURL = nil
         rootRowViewsByEntryURL.removeAll()
         removeRootScrollObserver()
@@ -1065,6 +1792,7 @@ final class FolderStackController {
         rootFolderURL = nil
         navigationStack.removeAll()
         sessionStyleOverride = nil
+        closeDetachedDragSourcePanels()
 
         let childPanels = cascadeLevels.map { level -> FolderStackPanel in
             if let obs = level.scrollObserver {
@@ -1142,6 +1870,13 @@ final class FolderStackController {
         if let anchorDepth = safeAnchorDepth, anchorDepth >= maxKeptDepth {
             clearSafeTriangleState()
         }
+        if let hl = activeDragDropHighlightRow, hl.depth > maxKeptDepth {
+            activeDragDropHighlightRow = nil
+        }
+        if let hlCard = activeDragDropHighlightCard, hlCard.depth > maxKeptDepth {
+            hlCard.setCardDropHighlight(false)
+            activeDragDropHighlightCard = nil
+        }
         var kept: [CascadeLevel] = []
         for level in cascadeLevels {
             if level.depth > maxKeptDepth {
@@ -1149,8 +1884,19 @@ final class FolderStackController {
                     NotificationCenter.default.removeObserver(obs)
                     level.scrollObserver = nil
                 }
-                level.panel.orderOut(nil)
-                level.panel.close()
+                if isDraggingFile && level.panel === dragSourcePanel {
+                    // Preserve the originating NSDraggingSource panel alive (hidden & mouse-transparent)
+                    // until AppKit calls `draggingSession(_:endedAt:operation:)`.
+                    level.panel.ignoresMouseEvents = true
+                    level.panel.alphaValue = 0.0
+                    level.panel.orderOut(nil)
+                    if !detachedDragSourcePanels.contains(where: { $0 === level.panel }) {
+                        detachedDragSourcePanels.append(level.panel)
+                    }
+                } else {
+                    level.panel.orderOut(nil)
+                    level.panel.close()
+                }
             } else {
                 kept.append(level)
             }
@@ -1219,15 +1965,18 @@ final class FolderStackController {
 
         switch finalStyle {
         case .fan:
+            isFanSession = true
             isInListCascadeMode = false
             removeRootScrollObserver()
             closeCascadeLevels(deeperThan: 0)
             presentFanWindow(entries: entries, folderURL: current.url, on: screen, animated: animated)
         case .grid, .automatic:
+            isFanSession = false
             isInListCascadeMode = false
             closeCascadeLevels(deeperThan: 0)
             presentCardWindow(entries: entries, folderTitle: current.title, folderURL: current.url, style: .grid, on: screen, animated: animated)
         case .list:
+            isFanSession = false
             isInListCascadeMode = true
             closeCascadeLevels(deeperThan: 0)
             presentCardWindow(entries: entries, folderTitle: current.title, folderURL: current.url, style: .list, on: screen, animated: animated)
@@ -1516,73 +2265,109 @@ final class FolderStackController {
     ) {
         removeRootScrollObserver()
         let bounds = effectiveScreenBounds(for: screen)
-        let headerH: CGFloat = 40
+        let dockEdge = activeBarPanel?.currentEdge ?? DockSettings.shared.effectiveDockEdge()
+        let isListStyle = (style == .list)
+        let headerH: CGFloat = isListStyle ? FolderStackEngine.listRootHeaderHeight : 40
         let renderedEntries = Array(entries.prefix(FolderStackEngine.maxPopoverRenderedItems))
         let overflowCount = max(0, entries.count - renderedEntries.count)
-        let footerH: CGFloat = overflowCount > 0 ? 34 : 0
-        let maxBodyHeight = min(430, max(200, floor(bounds.height * 0.56)))
+        let footerH: CGFloat = overflowCount > 0 ? (isListStyle ? FolderStackEngine.listFooterHeight : 34) : 0
 
         let cardWidth: CGFloat
         let contentHeight: CGFloat
+        let visibleBodyH: CGFloat
+        let cardHeight: CGFloat
 
         let documentView = FlippedDocumentView()
         let backingScale = screen.backingScaleFactor
+        var orderedRows: [DraggableStackItemControl] = []
 
-        if entries.isEmpty {
-            cardWidth = 300
-            contentHeight = 96
-            documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
-            let emptyLabel = NSTextField(labelWithString: L10n.stackEmptyFolder)
-            emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-            emptyLabel.textColor = NSColor.white.withAlphaComponent(0.65)
-            emptyLabel.alignment = .center
-            emptyLabel.frame = NSRect(x: 16, y: 36, width: cardWidth - 32, height: 22)
-            documentView.addSubview(emptyLabel)
-        } else if style == .list {
-            cardWidth = 336
-            let rowH: CGFloat = 34
-            let padY: CGFloat = 6
-            contentHeight = padY * 2 + CGFloat(renderedEntries.count) * rowH
+        if isListStyle {
+            let metrics = FolderStackEngine.computeDynamicListCardSize(
+                entries: entries,
+                titleText: "\(folderTitle) (\(entries.count))",
+                isRoot: true,
+                isUnreadable: false,
+                headerHeight: headerH,
+                footerHeight: footerH,
+                screenBounds: bounds,
+                dockEdge: dockEdge,
+                anchorScreenRect: currentAnchorScreenRect
+            )
+            cardWidth = metrics.cardWidth
+            contentHeight = metrics.contentHeight
+            visibleBodyH = metrics.visibleBodyHeight
+            cardHeight = metrics.cardHeight
             documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
             rootRowViewsByEntryURL.removeAll()
 
-            for (idx, entry) in renderedEntries.enumerated() {
-                let rowFrame = NSRect(x: 8, y: padY + CGFloat(idx) * rowH, width: cardWidth - 16, height: rowH)
-                let row = buildListRow(entry: entry, frame: rowFrame, depth: 0, requestThumb: idx < 45, backingScale: backingScale)
-                rootRowViewsByEntryURL[entry.url] = row
-                documentView.addSubview(row)
+            if entries.isEmpty {
+                let emptyLabel = NSTextField(labelWithString: L10n.stackEmptyFolder)
+                emptyLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+                emptyLabel.textColor = NSColor.white.withAlphaComponent(0.65)
+                emptyLabel.alignment = .center
+                emptyLabel.frame = NSRect(x: 14, y: 19, width: cardWidth - 28, height: 20)
+                documentView.addSubview(emptyLabel)
+            } else {
+                let rowH = FolderStackEngine.listRowHeight
+                let padY = FolderStackEngine.listPadY
+                let rowRightInset: CGFloat = metrics.needsScroll ? 14.0 : 6.0
+                for (idx, entry) in renderedEntries.enumerated() {
+                    let rowFrame = NSRect(
+                        x: 6,
+                        y: padY + CGFloat(idx) * rowH,
+                        width: cardWidth - 6 - rowRightInset,
+                        height: rowH
+                    )
+                    let row = buildListRow(entry: entry, frame: rowFrame, depth: 0, requestThumb: idx < 45, backingScale: backingScale)
+                    rootRowViewsByEntryURL[entry.url] = row
+                    orderedRows.append(row)
+                    documentView.addSubview(row)
+                }
             }
         } else {
-            let cols = renderedEntries.count <= 3 ? max(2, renderedEntries.count) : (renderedEntries.count <= 6 ? 3 : 4)
-            let cellW: CGFloat = 104
-            let cellH: CGFloat = 94
-            let padX: CGFloat = 12
-            let padY: CGFloat = 10
-            cardWidth = padX * 2 + CGFloat(cols) * cellW
-            let rows = Int(ceil(Double(renderedEntries.count) / Double(cols)))
-            contentHeight = padY * 2 + CGFloat(rows) * cellH
-            documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
+            let maxBodyHeight = min(460, max(200, floor(bounds.height * 0.62)))
+            if entries.isEmpty {
+                cardWidth = 300
+                contentHeight = 96
+                documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
+                let emptyLabel = NSTextField(labelWithString: L10n.stackEmptyFolder)
+                emptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+                emptyLabel.textColor = NSColor.white.withAlphaComponent(0.65)
+                emptyLabel.alignment = .center
+                emptyLabel.frame = NSRect(x: 16, y: 36, width: cardWidth - 32, height: 22)
+                documentView.addSubview(emptyLabel)
+            } else {
+                let cols = renderedEntries.count <= 3 ? max(2, renderedEntries.count) : (renderedEntries.count <= 6 ? 3 : 4)
+                let cellW: CGFloat = 104
+                let cellH: CGFloat = 94
+                let padX: CGFloat = 12
+                let padY: CGFloat = 10
+                cardWidth = padX * 2 + CGFloat(cols) * cellW
+                let rows = Int(ceil(Double(renderedEntries.count) / Double(cols)))
+                contentHeight = padY * 2 + CGFloat(rows) * cellH
+                documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
 
-            for (idx, entry) in renderedEntries.enumerated() {
-                let col = idx % cols
-                let row = idx / cols
-                let cellFrame = NSRect(
-                    x: padX + CGFloat(col) * cellW,
-                    y: padY + CGFloat(row) * cellH,
-                    width: cellW,
-                    height: cellH
-                )
-                let cell = buildGridCell(entry: entry, frame: cellFrame, requestThumb: idx < 40, backingScale: backingScale)
-                documentView.addSubview(cell)
+                for (idx, entry) in renderedEntries.enumerated() {
+                    let col = idx % cols
+                    let row = idx / cols
+                    let cellFrame = NSRect(
+                        x: padX + CGFloat(col) * cellW,
+                        y: padY + CGFloat(row) * cellH,
+                        width: cellW,
+                        height: cellH
+                    )
+                    let cell = buildGridCell(entry: entry, frame: cellFrame, requestThumb: idx < 40, backingScale: backingScale)
+                    orderedRows.append(cell)
+                    documentView.addSubview(cell)
+                }
             }
+            visibleBodyH = min(contentHeight, maxBodyHeight)
+            cardHeight = headerH + visibleBodyH + footerH
         }
 
-        let visibleBodyH = min(contentHeight, maxBodyHeight)
-        let cardHeight = headerH + visibleBodyH + footerH
         let totalW = cardWidth
         let totalH = cardHeight
 
-        let dockEdge = activeBarPanel?.currentEdge ?? DockSettings.shared.effectiveDockEdge()
         var winOriginX: CGFloat
         var winOriginY: CGFloat
         switch dockEdge {
@@ -1604,20 +2389,26 @@ final class FolderStackController {
         winOriginY = max(minY, min(winOriginY, maxY))
         let winFrame = NSRect(x: winOriginX, y: winOriginY, width: totalW, height: totalH)
 
-        if style == .list {
+        if isListStyle {
             rootCardFrameInScreen = winFrame
             rootCascadeDirection = FolderStackEngine.initialCascadeDirection(for: dockEdge)
             rootExpandedEntryURL = nil
         }
 
-        let card = NSVisualEffectView(frame: NSRect(origin: .zero, size: winFrame.size))
+        let card = FolderStackDropCardView(
+            frame: NSRect(origin: .zero, size: winFrame.size),
+            depth: 0,
+            folderURL: folderURL,
+            acceptsDrops: Self.isInternalFolderDropSupported
+        )
         card.appearance = NSAppearance(named: .darkAqua)
         card.material = .hudWindow
         card.blendingMode = .behindWindow
         card.state = .active
-        card.maskImage = Self.roundedMaskImage(cornerRadius: 18)
+        let cornerR: CGFloat = isListStyle ? 14 : 18
+        card.maskImage = Self.roundedMaskImage(cornerRadius: cornerR)
         card.wantsLayer = true
-        card.layer?.cornerRadius = 18
+        card.layer?.cornerRadius = cornerR
         card.layer?.cornerCurve = .continuous
         card.layer?.masksToBounds = true
         card.layer?.borderWidth = 0.85
@@ -1636,7 +2427,7 @@ final class FolderStackController {
         headerView.frame.origin = NSPoint(x: 0, y: headerY)
         card.addSubview(headerView)
 
-        let divider = NSView(frame: NSRect(x: 12, y: headerY, width: cardWidth - 24, height: 0.75))
+        let divider = NSView(frame: NSRect(x: 10, y: headerY, width: cardWidth - 20, height: 0.75))
         divider.wantsLayer = true
         divider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
         card.addSubview(divider)
@@ -1644,14 +2435,17 @@ final class FolderStackController {
         // Scrollable Body
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: footerH, width: cardWidth, height: visibleBodyH))
         scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = contentHeight > visibleBodyH
+        scrollView.hasVerticalScroller = contentHeight > visibleBodyH + 0.5
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
         scrollView.documentView = documentView
         card.addSubview(scrollView)
+        card.scrollView = scrollView
+        card.rowViews = orderedRows
+        wireDropHandlers(on: card, atDepth: 0)
         documentView.scroll(.zero)
 
-        if style == .list && contentHeight > visibleBodyH {
+        if isListStyle && contentHeight > visibleBodyH + 0.5 {
             let clipView = scrollView.contentView
             clipView.postsBoundsChangedNotifications = true
             rootLastScrollOriginY = clipView.bounds.origin.y
@@ -1672,7 +2466,7 @@ final class FolderStackController {
 
         // Optional Overflow Footer ("N More in Finder…")
         if overflowCount > 0 {
-            let footDiv = NSView(frame: NSRect(x: 12, y: footerH - 0.75, width: cardWidth - 24, height: 0.75))
+            let footDiv = NSView(frame: NSRect(x: 10, y: footerH - 0.75, width: cardWidth - 20, height: 0.75))
             footDiv.wantsLayer = true
             footDiv.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
             card.addSubview(footDiv)
@@ -1680,9 +2474,9 @@ final class FolderStackController {
             let moreBtn = FolderActionButton(title: L10n.stackMoreInFinder(overflowCount), target: self, action: #selector(openSpecificFolderFromButton(_:)))
             moreBtn.folderURL = folderURL
             moreBtn.isBordered = false
-            moreBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            moreBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
             moreBtn.contentTintColor = NSColor.white.withAlphaComponent(0.88)
-            moreBtn.frame = NSRect(x: 12, y: 4, width: cardWidth - 24, height: footerH - 8)
+            moreBtn.frame = NSRect(x: 10, y: 3, width: cardWidth - 20, height: footerH - 6)
             card.addSubview(moreBtn)
         }
 
@@ -1773,13 +2567,24 @@ final class FolderStackController {
             return
         }
 
+        let dropTargetURL = (activeDragDropHighlightRow?.depth == depth) ? activeDragDropHighlightRow?.url : nil
         for (url, row) in map {
-            if url == expanded {
+            if url == dropTargetURL {
+                row.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor
+                row.layer?.borderWidth = 1.25
+                row.layer?.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
+            } else if url == expanded {
                 row.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.55).cgColor
+                row.layer?.borderWidth = 0
+                row.layer?.borderColor = nil
             } else if url == hoveredURL {
                 row.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
+                row.layer?.borderWidth = 0
+                row.layer?.borderColor = nil
             } else {
                 row.layer?.backgroundColor = NSColor.clear.cgColor
+                row.layer?.borderWidth = 0
+                row.layer?.borderColor = nil
             }
         }
     }
@@ -1906,8 +2711,9 @@ final class FolderStackController {
         parentDepth: Int,
         trigger: CascadeExpandTrigger
     ) {
+        let dragAllowed = (trigger == .springLoad && isDraggingFile && !isExternalFadeActive)
         guard isInListCascadeMode,
-              !isDraggingFile,
+              (!isDraggingFile || dragAllowed),
               FolderStackEngine.canDrillIntoSubfolder(currentDepth: parentDepth + 1),
               let expectedParentPanel = panelAtDepth(parentDepth),
               let parentCard = cardFrame(atDepth: parentDepth),
@@ -1942,7 +2748,7 @@ final class FolderStackController {
         if let row = row, let liveRect = visibleScreenRect(for: row) {
             fallbackRowScreenRect = liveRect
         } else {
-            fallbackRowScreenRect = NSRect(x: parentCard.minX, y: parentCard.maxY - 46, width: parentCard.width, height: 34)
+            fallbackRowScreenRect = NSRect(x: parentCard.minX, y: parentCard.maxY - 40, width: parentCard.width, height: FolderStackEngine.listRowHeight)
         }
 
         let preferredDir = cascadeDirection(atDepth: parentDepth)
@@ -1965,7 +2771,6 @@ final class FolderStackController {
             DispatchQueue.main.async {
                 guard let self = self,
                       self.isInListCascadeMode,
-                      !self.isDraggingFile,
                       self.sessionGeneration == capturedSession,
                       cancelBox.isCurrent(token),
                       let activeLoad = self.pendingCascadeLoad,
@@ -1974,19 +2779,24 @@ final class FolderStackController {
                       self.panelAtDepth(parentDepth) === expectedParentPanel else {
                     return
                 }
-                self.pendingCascadeLoad = nil
                 let effectiveTrigger = activeLoad.trigger
+                let stillAllowed = (effectiveTrigger == .springLoad)
+                    ? (self.isDraggingFile && !self.isExternalFadeActive)
+                    : !self.isDraggingFile
+                guard stillAllowed else { return }
+                self.pendingCascadeLoad = nil
 
                 // Recompute live visible row coordinates (scroll may have shifted or hidden the row during I/O)
                 let liveAnchorRowRect: NSRect
                 if let row = row {
                     guard let liveRect = self.visibleScreenRect(for: row) else { return }
-                    if effectiveTrigger == .hover && !self.isPointerInsideRow(row, expectedPanel: expectedParentPanel, atDepth: parentDepth) {
+                    if (effectiveTrigger == .hover || effectiveTrigger == .springLoad)
+                        && !self.isPointerInsideRow(row, expectedPanel: expectedParentPanel, atDepth: parentDepth) {
                         return
                     }
                     liveAnchorRowRect = liveRect
                 } else {
-                    if effectiveTrigger == .hover { return }
+                    if effectiveTrigger != .click { return }
                     liveAnchorRowRect = fallbackRowScreenRect
                 }
 
@@ -1995,7 +2805,7 @@ final class FolderStackController {
                     if effectiveTrigger == .click {
                         self.dismiss(animated: true)
                         self.openInFinder(targetURL)
-                    } else {
+                    } else if effectiveTrigger == .hover {
                         self.closeCascadeLevels(deeperThan: parentDepth, invalidateLoads: false)
                         self.setExpandedEntryURL(entry.url, atDepth: parentDepth)
                         self.presentCascadeChildPanel(
@@ -2044,20 +2854,48 @@ final class FolderStackController {
         isUnreadable: Bool = false
     ) {
         let bounds = effectiveScreenBounds(for: screen)
-        let headerH: CGFloat = 34
+        let headerH: CGFloat = FolderStackEngine.listChildHeaderHeight
         let renderedEntries = isUnreadable ? [] : Array(entries.prefix(FolderStackEngine.maxPopoverRenderedItems))
         let overflowCount = isUnreadable ? 0 : max(0, entries.count - renderedEntries.count)
-        let footerH: CGFloat = overflowCount > 0 ? 32 : 0
-        let maxBodyHeight = min(430, max(200, floor(bounds.height * 0.56)))
+        let footerH: CGFloat = overflowCount > 0 ? FolderStackEngine.listFooterHeight : 0
+        let headerTitleText = isUnreadable ? folderTitle : "\(folderTitle) (\(entries.count))"
 
-        let cardWidth: CGFloat = (isUnreadable || entries.isEmpty) ? 240 : 300
-        let contentHeight: CGFloat
+        let metrics = FolderStackEngine.computeDynamicListCardSize(
+            entries: isUnreadable ? [] : entries,
+            titleText: headerTitleText,
+            isRoot: false,
+            isUnreadable: isUnreadable,
+            headerHeight: headerH,
+            footerHeight: footerH,
+            screenBounds: bounds
+        )
+
+        let contentHeight = metrics.contentHeight
+        let visibleBodyH = metrics.visibleBodyHeight
+        let cardHeight = metrics.cardHeight
+
+        // Compute placement BEFORE building views so any narrow-screen width compression
+        // (preserving ancestor strips) is applied cleanly to the header, rows, and card frame!
+        let ancestors = ancestorCardFrames(upToDepth: childDepth - 1)
+        let placement = FolderStackEngine.cascadeChildPlacement(
+            parentCardFrame: parentCardFrame,
+            anchorRowFrame: anchorRowFrame,
+            childCardSize: NSSize(width: metrics.cardWidth, height: cardHeight),
+            childHeaderHeight: headerH,
+            shadowPad: 0,
+            preferredDirection: preferredDirection,
+            screenFrame: bounds,
+            ancestorCardFrames: ancestors,
+            minDynamicWidth: min(FolderStackEngine.listMinChildWidth, metrics.cardWidth)
+        )
+        let cardWidth = placement.cardFrame.width
+
         let documentView = FlippedDocumentView()
         let backingScale = screen.backingScaleFactor
         var rowMap: [URL: DraggableStackItemControl] = [:]
+        var orderedRows: [DraggableStackItemControl] = []
 
         if isUnreadable {
-            contentHeight = 96
             documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
             if let lockSym = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) {
                 let lockView = NSImageView(frame: NSRect(x: round((cardWidth - 18) / 2), y: 12, width: 18, height: 18))
@@ -2081,50 +2919,46 @@ final class FolderStackController {
             openFallbackBtn.frame = NSRect(x: round((cardWidth - 136) / 2), y: 62, width: 136, height: 24)
             documentView.addSubview(openFallbackBtn)
         } else if entries.isEmpty {
-            contentHeight = 64
             documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
             let emptyLabel = NSTextField(labelWithString: L10n.stackEmptyFolder)
             emptyLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
             emptyLabel.textColor = NSColor.white.withAlphaComponent(0.65)
             emptyLabel.alignment = .center
-            emptyLabel.frame = NSRect(x: 12, y: 22, width: cardWidth - 24, height: 20)
+            emptyLabel.frame = NSRect(x: 12, y: 19, width: cardWidth - 24, height: 20)
             documentView.addSubview(emptyLabel)
         } else {
-            let rowH: CGFloat = 34
-            let padY: CGFloat = 6
-            contentHeight = padY * 2 + CGFloat(renderedEntries.count) * rowH
+            let rowH = FolderStackEngine.listRowHeight
+            let padY = FolderStackEngine.listPadY
+            let rowRightInset: CGFloat = metrics.needsScroll ? 14.0 : 6.0
             documentView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: contentHeight)
 
             for (idx, entry) in renderedEntries.enumerated() {
-                let rowFrame = NSRect(x: 8, y: padY + CGFloat(idx) * rowH, width: cardWidth - 16, height: rowH)
+                let rowFrame = NSRect(
+                    x: 6,
+                    y: padY + CGFloat(idx) * rowH,
+                    width: cardWidth - 6 - rowRightInset,
+                    height: rowH
+                )
                 let row = buildListRow(entry: entry, frame: rowFrame, depth: childDepth, requestThumb: idx < 45, backingScale: backingScale)
                 rowMap[entry.url] = row
+                orderedRows.append(row)
                 documentView.addSubview(row)
             }
         }
 
-        let visibleBodyH = min(contentHeight, maxBodyHeight)
-        let cardHeight = headerH + visibleBodyH + footerH
-        let ancestors = ancestorCardFrames(upToDepth: childDepth - 1)
-        let placement = FolderStackEngine.cascadeChildPlacement(
-            parentCardFrame: parentCardFrame,
-            anchorRowFrame: anchorRowFrame,
-            childCardSize: NSSize(width: cardWidth, height: cardHeight),
-            childHeaderHeight: headerH,
-            shadowPad: 0,
-            preferredDirection: preferredDirection,
-            screenFrame: bounds,
-            ancestorCardFrames: ancestors
+        let card = FolderStackDropCardView(
+            frame: NSRect(origin: .zero, size: placement.windowFrame.size),
+            depth: childDepth,
+            folderURL: folderURL,
+            acceptsDrops: Self.isInternalFolderDropSupported
         )
-
-        let card = NSVisualEffectView(frame: NSRect(origin: .zero, size: placement.windowFrame.size))
         card.appearance = NSAppearance(named: .darkAqua)
         card.material = .hudWindow
         card.blendingMode = .behindWindow
         card.state = .active
-        card.maskImage = Self.roundedMaskImage(cornerRadius: 15)
+        card.maskImage = Self.roundedMaskImage(cornerRadius: 13)
         card.wantsLayer = true
-        card.layer?.cornerRadius = 15
+        card.layer?.cornerRadius = 13
         card.layer?.cornerCurve = .continuous
         card.layer?.masksToBounds = true
         card.layer?.borderWidth = 0.85
@@ -2134,24 +2968,23 @@ final class FolderStackController {
         let headerY = cardHeight - headerH
         let header = NSView(frame: NSRect(x: 0, y: headerY, width: cardWidth, height: headerH))
 
-        let openBtn = FolderActionButton(frame: NSRect(x: cardWidth - 32, y: 4, width: 26, height: 26))
+        let openBtn = FolderActionButton(frame: NSRect(x: cardWidth - 30, y: round((headerH - 24) / 2), width: 24, height: 24))
         openBtn.folderURL = folderURL
         openBtn.isBordered = false
         openBtn.toolTip = L10n.openInFinder
         if let sym = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: L10n.openInFinder) {
-            openBtn.image = sym.withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            openBtn.image = sym.withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
             openBtn.contentTintColor = NSColor.white.withAlphaComponent(0.85)
         }
         openBtn.target = self
         openBtn.action = #selector(openSpecificFolderFromButton(_:))
         header.addSubview(openBtn)
 
-        let headerTitleText = isUnreadable ? folderTitle : "\(folderTitle) (\(entries.count))"
         let titleField = NSTextField(labelWithString: headerTitleText)
-        titleField.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleField.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         titleField.textColor = .white
         titleField.lineBreakMode = .byTruncatingMiddle
-        titleField.frame = NSRect(x: 12, y: 8, width: max(60, cardWidth - 48), height: 18)
+        titleField.frame = NSRect(x: 11, y: round((headerH - 16) / 2), width: max(60, cardWidth - 44), height: 16)
         header.addSubview(titleField)
         card.addSubview(header)
 
@@ -2162,11 +2995,14 @@ final class FolderStackController {
 
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: footerH, width: cardWidth, height: visibleBodyH))
         scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = contentHeight > visibleBodyH
+        scrollView.hasVerticalScroller = metrics.needsScroll
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
         scrollView.documentView = documentView
         card.addSubview(scrollView)
+        card.scrollView = scrollView
+        card.rowViews = orderedRows
+        wireDropHandlers(on: card, atDepth: childDepth)
         documentView.scroll(.zero)
 
         if overflowCount > 0 {
@@ -2202,7 +3038,7 @@ final class FolderStackController {
         )
         levelObj.rowViewsByEntryURL = rowMap
 
-        if contentHeight > visibleBodyH {
+        if metrics.needsScroll {
             let clipView = scrollView.contentView
             clipView.postsBoundsChangedNotifications = true
             levelObj.lastScrollOriginY = clipView.bounds.origin.y
@@ -2239,6 +3075,323 @@ final class FolderStackController {
         }
     }
 
+    // MARK: - 2c. Spring-Loaded Internal Drag & Drop Within Folder Stacks (v1.11.0)
+
+    private func wireDropHandlers(on card: FolderStackDropCardView, atDepth depth: Int) {
+        card.onDragHoverUpdate = { [weak self, weak card] d, cardFolderURL, hoveredRow, sender in
+            guard let self = self, let card = card else { return [] }
+            return self.handleCardDragHoverUpdate(
+                card: card,
+                depth: d,
+                cardFolderURL: cardFolderURL,
+                hoveredSubfolderRow: hoveredRow,
+                sender: sender
+            )
+        }
+        card.onDragHoverExit = { [weak self] d in
+            self?.handleCardDragHoverExit(depth: d)
+        }
+        card.onDragPerformDrop = { [weak self] d, cardFolderURL, targetRow, sender in
+            guard let self = self else { return false }
+            return self.handleCardDragPerformDrop(
+                depth: d,
+                cardFolderURL: cardFolderURL,
+                targetSubfolderRow: targetRow,
+                sender: sender
+            )
+        }
+    }
+
+    private func ensureDragSourcesCached(from sender: NSDraggingInfo) -> [URL] {
+        let seq = sender.draggingSequenceNumber
+        if cachedDragSequenceNumber == seq {
+            return cachedPasteboardURLs
+        }
+
+        // First callback of our own internal drag (already pre-warmed in `prepareForOutgoingFileDrag`):
+        // bind `seq` without discarding the in-flight pre-warm!
+        if cachedDragSequenceNumber == nil && isDraggingFile && !draggedSourceURLs.isEmpty {
+            cachedDragSequenceNumber = seq
+            cachedPasteboardURLs = draggedSourceURLs
+            return draggedSourceURLs
+        }
+
+        // New or consecutive external drag session: strictly invalidate all prior session metadata and callbacks
+        dragSessionNonce &+= 1
+        let capturedNonce = dragSessionNonce
+        cachedDragSequenceNumber = seq
+        cachedResolvedSources = nil
+        cachedResolvedDestinations.removeAll()
+        pendingDestResolutions.removeAll()
+
+        let urls = DockTileView.extractDraggedFileURLs(from: sender.draggingPasteboard)
+        cachedPasteboardURLs = urls
+        if !urls.isEmpty {
+            ioQueue.async { [weak self] in
+                let resolved = urls.map { FolderStackEngine.ResolvedDragSource(url: $0) }
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          self.dragSessionNonce == capturedNonce,
+                          self.cachedDragSequenceNumber == seq else {
+                        return
+                    }
+                    self.cachedResolvedSources = resolved
+                }
+            }
+        }
+        return urls
+    }
+
+    private func ensureDestinationResolutionScheduled(for destFolderURL: URL) {
+        guard cachedResolvedDestinations[destFolderURL] == nil,
+              !pendingDestResolutions.contains(destFolderURL) else {
+            return
+        }
+        pendingDestResolutions.insert(destFolderURL)
+        let capturedNonce = dragSessionNonce
+        ioQueue.async { [weak self] in
+            let resolved = FolderStackEngine.ResolvedDropDestination(url: destFolderURL)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.pendingDestResolutions.remove(destFolderURL)
+                guard self.dragSessionNonce == capturedNonce else { return }
+                self.cachedResolvedDestinations[destFolderURL] = resolved
+            }
+        }
+    }
+
+    private func handleCardDragHoverUpdate(
+        card: FolderStackDropCardView,
+        depth: Int,
+        cardFolderURL: URL,
+        hoveredSubfolderRow: DraggableStackItemControl?,
+        sender: NSDraggingInfo
+    ) -> NSDragOperation {
+        guard Self.isInternalFolderDropSupported, !isExternalFadeActive else { return [] }
+        dragOutsideFadeWorkItem?.cancel()
+        dragOutsideFadeWorkItem = nil
+
+        // Zero-I/O cached source extraction (never re-reads pasteboard or syscalls at 60-120 Hz)
+        let urls = ensureDragSourcesCached(from: sender)
+        guard !urls.isEmpty else {
+            clearInternalDragDropHighlights()
+            cancelSpringLoadTimer()
+            return []
+        }
+
+        let targetEntry = hoveredSubfolderRow?.entry
+        let destFolderURL = (targetEntry?.isSubfolder == true) ? targetEntry!.navigationTargetURL : cardFolderURL
+        ensureDestinationResolutionScheduled(for: destFolderURL)
+
+        // Never provisionally assume same-volume or accept a drop before real symlink/volume metadata arrives;
+        // return `[]` for the ~1 ms while `ioQueue` populates the cache so the next tick negotiates accurately.
+        guard let resolvedSources = cachedResolvedSources,
+              let resolvedDest = cachedResolvedDestinations[destFolderURL] else {
+            clearInternalDragDropHighlights()
+            return []
+        }
+
+        let actionable = FolderStackEngine.actionableDropURLs(from: resolvedSources, into: resolvedDest)
+        let canSpringLoadHere = FolderStackEngine.canSpringLoad(sources: resolvedSources, into: resolvedDest)
+        let negotiatedOp = FolderStackEngine.negotiateBatchDropOperation(
+            actionableSources: actionable,
+            destination: resolvedDest,
+            sourceMask: sender.draggingSourceOperationMask,
+            optionHeld: NSEvent.modifierFlags.contains(.option)
+        )
+
+        // Update crisp visual drop feedback ONLY when an actual batch drop operation is negotiated
+        if !negotiatedOp.isEmpty {
+            if let rowEntry = targetEntry, rowEntry.isSubfolder {
+                if activeDragDropHighlightCard !== nil {
+                    activeDragDropHighlightCard?.setCardDropHighlight(false)
+                    activeDragDropHighlightCard = nil
+                }
+                if activeDragDropHighlightRow?.depth != depth || activeDragDropHighlightRow?.url != rowEntry.url {
+                    let prevDepth = activeDragDropHighlightRow?.depth
+                    activeDragDropHighlightRow = (depth: depth, url: rowEntry.url)
+                    if let prevDepth = prevDepth, prevDepth != depth {
+                        refreshRowHighlights(atDepth: prevDepth)
+                    }
+                    refreshRowHighlights(atDepth: depth)
+                }
+            } else {
+                if let prev = activeDragDropHighlightRow {
+                    activeDragDropHighlightRow = nil
+                    refreshRowHighlights(atDepth: prev.depth)
+                }
+                if activeDragDropHighlightCard !== card {
+                    activeDragDropHighlightCard?.setCardDropHighlight(false)
+                    activeDragDropHighlightCard = card
+                }
+                card.setCardDropHighlight(true)
+            }
+        } else {
+            clearInternalDragDropHighlights()
+        }
+
+        // Spring-loading in cascading List mode (decoupled from direct drop acceptance so dragging back
+        // over the file's own parent folder `A` STILL spring-loads `A` open to navigate into `A/C`).
+        if isInListCascadeMode {
+            let capturedSession = sessionGeneration
+            if let row = hoveredSubfolderRow, let rowEntry = targetEntry, rowEntry.isSubfolder, canSpringLoadHere {
+                let alreadyTargeted = (springLoadTarget?.depth == depth && springLoadTarget?.url == rowEntry.url)
+                if !alreadyTargeted {
+                    cancelSpringLoadTimer()
+                    springLoadTarget = (depth: depth, url: rowEntry.url)
+                    let expectedPanel = panelAtDepth(depth)
+                    let work = DispatchWorkItem { [weak self, weak row, weak expectedPanel] in
+                        guard let self = self,
+                              let row = row,
+                              let expectedPanel = expectedPanel,
+                              self.isInListCascadeMode,
+                              self.isDraggingFile,
+                              !self.isExternalFadeActive,
+                              self.sessionGeneration == capturedSession,
+                              self.panelAtDepth(depth) === expectedPanel,
+                              self.isPointerInsideRow(row, expectedPanel: expectedPanel, atDepth: depth) else {
+                            return
+                        }
+                        self.springLoadWorkItem = nil
+                        self.springLoadTarget = nil
+                        if FolderStackEngine.canDrillIntoSubfolder(currentDepth: depth + 1) {
+                            self.expandCascadeChild(for: rowEntry, fromRow: row, parentDepth: depth, trigger: .springLoad)
+                        }
+                    }
+                    springLoadWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+                }
+            } else if cascadeLevels.contains(where: { $0.depth > depth }) {
+                // Dragging over a non-subfolder area of an ancestor card: prune deeper levels after 420 ms
+                let alreadyPruning = (springLoadTarget?.depth == depth && springLoadTarget?.url == nil)
+                if !alreadyPruning {
+                    cancelSpringLoadTimer()
+                    springLoadTarget = (depth: depth, url: nil)
+                    let expectedPanel = panelAtDepth(depth)
+                    let work = DispatchWorkItem { [weak self, weak expectedPanel] in
+                        guard let self = self,
+                              let expectedPanel = expectedPanel,
+                              self.isInListCascadeMode,
+                              self.isDraggingFile,
+                              !self.isExternalFadeActive,
+                              self.sessionGeneration == capturedSession,
+                              self.panelAtDepth(depth) === expectedPanel,
+                              expectedPanel.frame.contains(NSEvent.mouseLocation) else {
+                            return
+                        }
+                        self.springLoadWorkItem = nil
+                        self.springLoadTarget = nil
+                        self.closeCascadeLevels(deeperThan: depth)
+                    }
+                    springLoadWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+                }
+            } else {
+                cancelSpringLoadTimer()
+            }
+        }
+
+        return negotiatedOp
+    }
+
+    private func handleCardDragHoverExit(depth: Int) {
+        if springLoadTarget?.depth == depth {
+            cancelSpringLoadTimer()
+        }
+        if activeDragDropHighlightCard?.depth == depth {
+            activeDragDropHighlightCard?.setCardDropHighlight(false)
+            activeDragDropHighlightCard = nil
+        }
+        if activeDragDropHighlightRow?.depth == depth {
+            activeDragDropHighlightRow = nil
+            refreshRowHighlights(atDepth: depth)
+        }
+    }
+
+    private func handleCardDragPerformDrop(
+        depth: Int,
+        cardFolderURL: URL,
+        targetSubfolderRow: DraggableStackItemControl?,
+        sender: NSDraggingInfo
+    ) -> Bool {
+        guard Self.isInternalFolderDropSupported else { return false }
+        cancelSpringLoadTimer()
+        clearInternalDragDropHighlights()
+
+        let urls = ensureDragSourcesCached(from: sender)
+        guard !urls.isEmpty else { return false }
+
+        let destFolderURL: URL
+        if let rowEntry = targetSubfolderRow?.entry, rowEntry.isSubfolder {
+            destFolderURL = rowEntry.navigationTargetURL
+        } else {
+            destFolderURL = cardFolderURL
+        }
+
+        let sourceMask = sender.draggingSourceOperationMask
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
+
+        // Require resolved metadata and lock ONE uniform batch operation matching what was negotiated
+        guard let resolvedSources = cachedResolvedSources,
+              let resolvedDest = cachedResolvedDestinations[destFolderURL] else {
+            return false
+        }
+        let cachedActionable = FolderStackEngine.actionableDropURLs(from: resolvedSources, into: resolvedDest)
+        let acceptedBatchOp = FolderStackEngine.negotiateBatchDropOperation(
+            actionableSources: cachedActionable,
+            destination: resolvedDest,
+            sourceMask: sourceMask,
+            optionHeld: optionHeld
+        )
+        guard !acceptedBatchOp.isEmpty else { return false }
+
+        ioQueue.async {
+            // Authoritative revalidation off the main thread, executing the SINGLE uniform batch operation
+            // (so an announced `.copy` NEVER performs `moveItem` on any file in a mixed-volume batch!)
+            let freshSources = urls.map { FolderStackEngine.ResolvedDragSource(url: $0) }
+            let freshDest = FolderStackEngine.ResolvedDropDestination(url: destFolderURL)
+            let actionable = FolderStackEngine.actionableDropURLs(from: freshSources, into: freshDest)
+            let freshBatchOp = FolderStackEngine.negotiateBatchDropOperation(
+                actionableSources: actionable,
+                destination: freshDest,
+                sourceMask: sourceMask,
+                optionHeld: optionHeld
+            )
+            guard !freshBatchOp.isEmpty else { return }
+            // Never silently turn an announced `.copy` into `.move` (or an announced `.move` into an unpermitted op)
+            let shouldCopy = (acceptedBatchOp == .copy || freshBatchOp == .copy)
+            if shouldCopy && !sourceMask.contains(.copy) { return }
+            if !shouldCopy && !sourceMask.contains(.move) { return }
+
+            var failures: [String] = []
+            for src in actionable {
+                let dest = destFolderURL.appendingPathComponent(src.url.lastPathComponent)
+                do {
+                    if shouldCopy {
+                        try FileManager.default.copyItem(at: src.url, to: dest)
+                    } else {
+                        try FileManager.default.moveItem(at: src.url, to: dest)
+                    }
+                } catch {
+                    failures.append("• \(src.url.lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+            if !failures.isEmpty {
+                let title = shouldCopy ? L10n.dragCopyErrorTitle : L10n.dragMoveErrorTitle
+                DispatchQueue.main.async {
+                    DockTileView.presentDragErrorAlert(title: title, details: failures)
+                }
+            }
+        }
+
+        if !isDraggingFile {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.dismiss(animated: true)
+            }
+        }
+        return true
+    }
+
     private func buildCardHeader(
         title: String,
         totalCount: Int,
@@ -2249,9 +3402,10 @@ final class FolderStackController {
     ) -> NSView {
         let header = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         var leftX: CGFloat = 12
+        let btnY = round((height - 26) / 2)
 
         if navigationStack.count > 1 {
-            let backBtn = NSButton(frame: NSRect(x: 8, y: 7, width: 28, height: 26))
+            let backBtn = NSButton(frame: NSRect(x: 8, y: btnY, width: 28, height: 26))
             backBtn.bezelStyle = .recessed
             backBtn.isBordered = false
             backBtn.toolTip = L10n.stackBackBtn
@@ -2268,7 +3422,7 @@ final class FolderStackController {
         }
 
         // Right controls: Grid | List | Open in Finder
-        let openBtn = NSButton(frame: NSRect(x: width - 36, y: 7, width: 26, height: 26))
+        let openBtn = NSButton(frame: NSRect(x: width - 36, y: btnY, width: 26, height: 26))
         openBtn.isBordered = false
         openBtn.toolTip = L10n.openInFinder
         if let sym = NSImage(systemSymbolName: "arrow.up.forward.square", accessibilityDescription: L10n.openInFinder) {
@@ -2279,7 +3433,7 @@ final class FolderStackController {
         openBtn.action = #selector(openActiveFolderInFinder)
         header.addSubview(openBtn)
 
-        let listBtn = NSButton(frame: NSRect(x: width - 64, y: 7, width: 26, height: 26))
+        let listBtn = NSButton(frame: NSRect(x: width - 64, y: btnY, width: 26, height: 26))
         listBtn.isBordered = false
         listBtn.toolTip = L10n.stackStyleList
         if let sym = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: L10n.stackStyleList) {
@@ -2290,7 +3444,7 @@ final class FolderStackController {
         listBtn.action = #selector(switchSessionToList)
         header.addSubview(listBtn)
 
-        let gridBtn = NSButton(frame: NSRect(x: width - 90, y: 7, width: 26, height: 26))
+        let gridBtn = NSButton(frame: NSRect(x: width - 90, y: btnY, width: 26, height: 26))
         gridBtn.isBordered = false
         gridBtn.toolTip = L10n.stackStyleGrid
         if let sym = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: L10n.stackStyleGrid) {
@@ -2305,7 +3459,7 @@ final class FolderStackController {
         titleField.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         titleField.textColor = .white
         titleField.lineBreakMode = .byTruncatingMiddle
-        titleField.frame = NSRect(x: leftX, y: 10, width: max(60, (width - 96) - leftX), height: 19)
+        titleField.frame = NSRect(x: leftX, y: round((height - 19) / 2), width: max(60, (width - 96) - leftX), height: 19)
         header.addSubview(titleField)
 
         return header
@@ -2316,7 +3470,7 @@ final class FolderStackController {
         frame: NSRect,
         requestThumb: Bool,
         backingScale: CGFloat
-    ) -> NSView {
+    ) -> DraggableStackItemControl {
         let cell = DraggableStackItemControl(entry: entry, frame: frame)
         cell.layer?.cornerRadius = 10
         cell.layer?.cornerCurve = .continuous
@@ -2368,33 +3522,49 @@ final class FolderStackController {
         backingScale: CGFloat
     ) -> DraggableStackItemControl {
         let row = DraggableStackItemControl(entry: entry, frame: frame)
-        row.layer?.cornerRadius = 7
+        row.layer?.cornerRadius = 5
         row.layer?.cornerCurve = .continuous
 
-        let imgView = NSImageView(frame: NSRect(x: 8, y: 5, width: 24, height: 24))
+        let iconSz = FolderStackEngine.listIconSize
+        let imgView = NSImageView(frame: NSRect(
+            x: 7,
+            y: round((frame.height - iconSz) / 2),
+            width: iconSz,
+            height: iconSz
+        ))
         imgView.imageScaling = .scaleProportionallyUpOrDown
         imgView.image = StackThumbnailProvider.shared.immediateIcon(for: entry)
         row.addSubview(imgView)
 
         if requestThumb {
-            StackThumbnailProvider.shared.requestThumbnailIfHelpful(for: entry, pixelSize: 32, scale: backingScale) { [weak imgView] thumb in
+            StackThumbnailProvider.shared.requestThumbnailIfHelpful(for: entry, pixelSize: 24, scale: backingScale) { [weak imgView] thumb in
                 imgView?.image = thumb
             }
         }
 
-        let rightMargin: CGFloat = entry.isSubfolder ? 26 : 10
+        let rightMargin: CGFloat = entry.isSubfolder ? 22 : 8
         let nameField = NSTextField(labelWithString: entry.displayName)
         nameField.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
         nameField.textColor = .white
         nameField.lineBreakMode = .byTruncatingMiddle
-        nameField.frame = NSRect(x: 40, y: 8, width: frame.width - 40 - rightMargin, height: 18)
+        nameField.frame = NSRect(
+            x: 29,
+            y: round((frame.height - 16) / 2),
+            width: max(40, frame.width - 29 - rightMargin),
+            height: 16
+        )
         row.addSubview(nameField)
 
         if entry.isSubfolder,
            let chev = NSImage(systemSymbolName: "chevron.forward", accessibilityDescription: nil) {
-            let chevView = NSImageView(frame: NSRect(x: frame.width - 20, y: 10, width: 12, height: 14))
-            chevView.image = chev.withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-            chevView.contentTintColor = NSColor.white.withAlphaComponent(0.55)
+            let chevView = NSImageView(frame: NSRect(
+                x: frame.width - 17,
+                y: round((frame.height - 12) / 2),
+                width: 10,
+                height: 12
+            ))
+            chevView.image = chev.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+            chevView.contentTintColor = NSColor.white.withAlphaComponent(0.58)
             row.addSubview(chevView)
         }
 

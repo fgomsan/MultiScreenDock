@@ -151,6 +151,7 @@ final class DockSettings {
         static let autoCheckUpdates = "autoCheckUpdates"
         static let lastUpdateCheckTimestamp = "lastUpdateCheckTimestamp"
         static let folderStackStyle = "folderStackStyle"
+        static let hoverOpensFolderStacks = "hoverOpensFolderStacks"
         static let appearanceMode = "appearanceMode"
         static let dockPosition = "dockPosition"
         static let perScreenDockPositions = "perScreenDockPositions"
@@ -186,6 +187,7 @@ final class DockSettings {
             Keys.autoCheckUpdates: true,
             Keys.lastUpdateCheckTimestamp: 0.0,
             Keys.folderStackStyle: FolderStackStylePreference.dockDefault.rawValue,
+            Keys.hoverOpensFolderStacks: false,
             Keys.appearanceMode: DockAppearanceMode.system.rawValue,
             Keys.dockPosition: DockPositionPreference.system.rawValue,
             Keys.showSecondaryMenuBar: false,
@@ -362,6 +364,14 @@ final class DockSettings {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.folderStackStyle)
+            onChange?()
+        }
+    }
+
+    var hoverOpensFolderStacks: Bool {
+        get { defaults.bool(forKey: Keys.hoverOpensFolderStacks) }
+        set {
+            defaults.set(newValue, forKey: Keys.hoverOpensFolderStacks)
             onChange?()
         }
     }

@@ -345,6 +345,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             badgesItem.target = self
             badgesItem.state = (settings.showNotificationBadges && LiveAppMenuIntrospector.isAccessibilityTrusted) ? .on : .off
             menu.addItem(badgesItem)
+
+            let previewsItem = NSMenuItem(
+                title: L10n.showWindowPreviewsOnHover,
+                action: #selector(toggleShowWindowPreviewsOnHover),
+                keyEquivalent: ""
+            )
+            previewsItem.target = self
+            previewsItem.state = settings.showWindowPreviewsOnHover ? .on : .off
+            menu.addItem(previewsItem)
         }
 
         menu.addItem(.separator())
@@ -679,6 +688,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 DockBadgeReader.shared.refreshIfNeeded(force: true)
             }
+        }
+    }
+
+    @MainActor
+    @objc private func toggleShowWindowPreviewsOnHover() {
+        let next = !DockSettings.shared.showWindowPreviewsOnHover
+        DockSettings.shared.showWindowPreviewsOnHover = next
+        if next {
+            WindowPreviewController.shared.requestPermissionsIfNeeded()
+        } else {
+            WindowPreviewController.shared.dismiss(animated: false)
+            WindowPreviewController.shared.clearCache()
         }
     }
 

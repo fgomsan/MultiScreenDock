@@ -266,9 +266,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.11.0</string>
+    <string>1.12.0</string>
     <key>CFBundleVersion</key>
-    <string>24</string>
+    <string>25</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -298,6 +298,7 @@ SOURCES=(
     "${PROJECT_DIR}/Sources/UpdateChecker.swift"
     "${PROJECT_DIR}/Sources/Models.swift"
     "${PROJECT_DIR}/Sources/FolderStackPanel.swift"
+    "${PROJECT_DIR}/Sources/WindowPreviewPanel.swift"
     "${PROJECT_DIR}/Sources/DockPanelView.swift"
     "${PROJECT_DIR}/Sources/SecondaryMenuBarAndPreferences.swift"
     "${PROJECT_DIR}/Sources/MultiScreenController.swift"
@@ -310,6 +311,8 @@ SWIFT_FLAGS=()
 if [[ "${MAS_BUILD}" == "true" ]]; then
     echo "   (Mac App Store build mode: -DAPP_STORE + App Sandbox entitlements)"
     SWIFT_FLAGS+=(-DAPP_STORE)
+else
+    FRAMEWORKS+=(-framework ScreenCaptureKit)
 fi
 
 swiftc -O "${SWIFT_FLAGS[@]}" -target arm64-apple-macos13.0 "${FRAMEWORKS[@]}" "${SOURCES[@]}" -o "${BUILD_TMP}/${APP_NAME}-arm64"

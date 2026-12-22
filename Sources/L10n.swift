@@ -1639,4 +1639,97 @@ enum L10n {
             zh: "\(badge) 条通知"
         )
     }
+
+    // MARK: - Dock Window Previews on Hover (Issue #14 · v1.12.0)
+
+    static var showWindowPreviewsOnHover: String {
+        tr(
+            en: "Show Window Previews on Hover",
+            es: "Mostrar vista previa de ventanas al pasar el cursor",
+            fr: "Afficher l’aperçu des fenêtres au survol",
+            de: "Fenstervorschau beim Überfahren anzeigen",
+            pt: "Mostrar pré-visualização de janelas ao passar o cursor",
+            it: "Mostra anteprima delle finestre al passaggio",
+            ja: "ホバーでウィンドウプレビューを表示",
+            zh: "悬停时显示窗口预览"
+        )
+    }
+
+    static var windowPreviewMinimizedBadge: String {
+        tr(
+            en: "Minimized",
+            es: "Minimizada",
+            fr: "Réduite",
+            de: "Minimiert",
+            pt: "Minimizada",
+            it: "Ridotta a icona",
+            ja: "最小化",
+            zh: "已最小化"
+        )
+    }
+
+    static func windowPreviewDisplayBadge(_ index: Int) -> String {
+        tr(
+            en: "Display \(index)",
+            es: "Pantalla \(index)",
+            fr: "Écran \(index)",
+            de: "Monitor \(index)",
+            pt: "Tela \(index)",
+            it: "Schermo \(index)",
+            ja: "ディスプレイ \(index)",
+            zh: "显示器 \(index)"
+        )
+    }
+
+    static var windowPreviewCloseAction: String {
+        tr(
+            en: "Close Window",
+            es: "Cerrar ventana",
+            fr: "Fermer la fenêtre",
+            de: "Fenster schließen",
+            pt: "Fechar janela",
+            it: "Chiudi finestra",
+            ja: "ウィンドウを閉じる",
+            zh: "关闭窗口"
+        )
+    }
+
+    static var windowPreviewMinimizeAction: String {
+        tr(
+            en: "Minimize / Restore Window",
+            es: "Minimizar / Restaurar ventana",
+            fr: "Réduire / Restaurer la fenêtre",
+            de: "Fenster minimieren / wiederherstellen",
+            pt: "Minimizar / Restaurar janela",
+            it: "Riduci / Ripristina finestra",
+            ja: "ウィンドウを最小化 / 復元",
+            zh: "最小化 / 恢复窗口"
+        )
+    }
+
+    static var windowPreviewEnableThumbnailsHint: String {
+        tr(
+            en: "Enable live thumbnails (Screen Recording)…",
+            es: "Activar miniaturas en vivo (Grabación de pantalla)…",
+            fr: "Activer les vignettes en direct (Enregistrement de l’écran)…",
+            de: "Live-Vorschauen aktivieren (Bildschirmaufnahme)…",
+            pt: "Ativar miniaturas ao vivo (Gravação de Tela)…",
+            it: "Attiva miniature live (Registrazione schermo)…",
+            ja: "ライブサムネイルを有効化（画面収録）…",
+            zh: "启用实时缩略图（屏幕录制）…"
+        )
+    }
+
+    static var windowPreviewEnableAccessibilityHint: String {
+        tr(
+            en: "Enable Accessibility to focus individual windows…",
+            es: "Activar Accesibilidad para enfocar cada ventana…",
+            fr: "Activer Accessibilité pour cibler chaque fenêtre…",
+            de: "Bedienungshilfen aktivieren, um einzelne Fenster zu fokussieren…",
+            pt: "Ativar Acessibilidade para focar cada janela…",
+            it: "Attiva Accessibilità per mettere a fuoco singole finestre…",
+            ja: "個別ウィンドウにフォーカスするにはアクセシビリティを有効化…",
+            zh: "启用辅助功能以聚焦单个窗口…"
+        )
+    }
 }

@@ -14,7 +14,13 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.11.0
+## What's New in v1.12.0
+
+- **Opt-In Live Dock Window Previews on Hover ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Direct / Homebrew):** Hover over any running app icon on your extra Docks to preview its open and minimized windows in a sleek frosted glass popover anchored cleanly above (or beside) Bottom, Left, and Right Docks. Click any preview card to raise, unminimize, and focus that exact window across monitors and Spaces, or hover a card to **Close (`×`)** or **Minimize (`−`)** it directly — complete with diagonal safe-corridor pointer tracking, display badges (`Display 1`, `Display 2`…), and horizontal/vertical scrolling when an app has many windows.
+- **Zero-Surprise Multi-Tier Privacy (100 % Opt-In, Off by Default):** Enable **Show window previews on hover** in **Preferences (`⌘,`)** or the menu (8 languages). With **Accessibility + Screen Recording** (macOS 14+), MultiScreenDock shows crisp live Retina `ScreenCaptureKit` window thumbnails (`1.5 s` TTL + instant purge on dismiss/sleep). With **Accessibility only** (or on macOS 13), it renders compact title cards with click-to-focus and Close/Minimize controls. Hovering never fires unexpected macOS Screen Recording dialogs (`CGPreflightScreenCaptureAccess`-gated), and `ScreenCaptureKit` is completely excluded from the sandboxed Mac App Store edition (`#if !APP_STORE`).
+- **2,945 Automated CI Assertions:** Expanded test suite covering strict mutual-unique-best AX↔CG window pairing (zero cross-window thumbnail/action mismatches), Bottom/Left/Right popover layout & display clamping, trapezoidal pointer corridor, TTL/epoch thumbnail cache invalidation, and Direct vs. Mac App Store gating.
+
+### Previous: v1.11.0
 
 - **Dynamic Pop-Up Folder Resizing in List View ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct & Mac App Store):** List Folder Stacks now automatically resize both width and height to fit your folder's items and full filenames using crisp native `24 pt` row density (`16 pt` icons), expanding up to full display `visibleFrame` height and shrinking narrow folders to save horizontal screen space (with automatic width compression on narrow screens to keep open ancestor strips reachable).
 - **Spring-Loaded Internal Drag & Drop Within Folder Stacks ([#12](https://github.com/fgomsan/MultiScreenDock/issues/12) · Direct / Homebrew):** Drag files *within* open List/Grid Folder Stacks without the cascade disappearing — pause over any subfolder (`380 ms`) to spring-load it open, move or `⌥`-copy files directly onto any folder row or parent/child card with symlink-safe validation and cross-volume negotiation, or drag outside the stack (`180 ms`) to fade out and drop onto Finder or other apps as usual (internal folder writes are gated off in the read-only Mac App Store sandbox; drag-out remains supported everywhere).
@@ -81,7 +87,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.11.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.11.0/MultiScreenDock-v1.11.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.12.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.0/MultiScreenDock-v1.12.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -118,6 +124,7 @@ The menu-bar icon, a right-click on the bar, or **MultiScreenDock Settings** on 
 | Folder stacks style | Follow macOS Dock (`Fan` / `Grid` / `List`), or override globally | macOS Dock default |
 | Show running unpinned apps | Append regular running apps that are not pinned | On |
 | Show notification badges (Accessibility) | Mirror red unread notification counts from macOS's Dock onto secondary Docks (Direct / Homebrew build; requires Accessibility) | On (when trusted) |
+| Show window previews on hover | Preview a running app's open & minimized windows on Dock hover with live thumbnails (`ScreenCaptureKit`, macOS 14+) or compact title cards, click-to-focus, and Close/Minimize actions (Direct / Homebrew only; opt-in) | Off |
 | Show icon in menu bar | Show or hide the menu-bar icon persistently across restarts (also honors `⌘`-drag removal & System Settings → Menu Bar) | On |
 | Icon size | 28, 36, 44, or 52 pt | The system Dock's tile size, when that value is between 20 and 80 |
 | Active displays | Turn individual screens on/off and set an independent **Global / Bottom / Left / Right** Dock edge per monitor (persisted by hardware UUID + `@slot` disambiguation for twin monitors) | All non-primary screens (Global) |
@@ -140,7 +147,12 @@ The reveal strip sits on the bottom center of each enabled display. Its width is
 
 ## Permissions
 
-The Dock bar itself does not request Accessibility or Screen Recording. Auto-hide uses `NSEvent.addGlobalMonitorForEvents` for mouse movement and drags, and the app never monitors keystrokes or captures the screen. Only the optional **Show top menu bar on extra displays** feature can use macOS **Accessibility** (if you choose to enable live menus) to read the active app's top-level menu bar items (`AXUIElement`); without Accessibility it still works in fallback mode showing the active app, live clock, and MultiScreenDock settings.
+The core Dock bar and the sandboxed Mac App Store edition do **not** request Accessibility or Screen Recording. Auto-hide uses `NSEvent.addGlobalMonitorForEvents` for mouse movement and drags, and the app never monitors keystrokes.
+
+In the **Direct / Homebrew** build, a few optional power features can use additional macOS permissions **only if you explicitly opt in**:
+
+- **Accessibility (optional):** Used by live top menu bar items on extra displays (falls back to active app + live clock without it), live red Dock notification badges (`AXStatusLabel`), click-to-cycle app windows, maximized-window space reservation, and focusing/closing/minimizing individual windows from **Window Previews on Hover**.
+- **Screen Recording (optional, macOS 14+, off by default):** Used *only* when you explicitly enable **Show window previews on hover** to render live on-demand `ScreenCaptureKit` window thumbnails (`SCScreenshotManager`). Hovering never prompts for Screen Recording on its own; without it, Window Previews falls back gracefully to compact window title cards. All thumbnails stay strictly in volatile memory and are purged immediately when the preview closes or the display sleeps. `ScreenCaptureKit` is not linked into the Mac App Store binary.
 
 macOS asks for **Automation** permission only when a feature sends Apple events:
 
@@ -201,8 +213,8 @@ That display is the primary display, and it is skipped by default. Turn **Skip p
 **Is it signed and notarized?**
 Yes. Starting with `v1.3.2`, official releases are built in GitHub Actions, signed with Developer ID (`G387RJ72S5`), notarized with Apple's notary service, and stapled. Local `./build.sh` builds remain ad-hoc signed for development.
 
-**Does it need Accessibility?**
-Not for the Docks. No Accessibility trust prompt is part of launch. Only the optional **Top Menu Bar on Extra Displays** feature offers live app menus if you grant Accessibility (and falls back gracefully without it). Automation prompts appear only for the Finder and System Events actions in [Permissions](#permissions).
+**Does it need Accessibility or Screen Recording?**
+Not for the Docks, and never in the Mac App Store edition. No Accessibility or Screen Recording trust prompt is part of launch. In the Direct / Homebrew build, optional power features — live top-bar app menus, red notification badges, click-to-cycle windows, and **Show window previews on hover** (off by default) — request Accessibility and/or Screen Recording only when you opt in, and fall back gracefully without them. Automation prompts appear only for the Finder and System Events actions in [Permissions](#permissions).
 
 **What happens if I change icon size or pinned apps in System Settings?**
 Pinned apps and folders are re-read when `com.apple.dock.plist` changes. The in-app icon size is independent after you pick a size; the first launch copies the system tile size when it falls between 20 and 80 pt.
@@ -219,11 +231,10 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.11.0:**
-- **Redimensionado dinámico en Pilas de Carpetas en vista Lista (#12 · Directa y Mac App Store):** Los paneles ajustan automáticamente su ancho y alto al contenido y nombres completos con densidad nativa compacta (`24 pt` por fila, iconos `16 pt`), aprovechando toda la altura útil del monitor y comprimiendo dinámicamente el ancho en pantallas estrechas para mantener accesibles los ancestros.
-- **Arrastre *spring-loaded* dentro de MultiScreenDock (#12 · Directa/Homebrew):** Arrastra archivos entre subcarpetas dentro de la propia cascada abierta —pasa sobre cualquier subcarpeta (`380 ms`) para abrirla automáticamente y suelta sobre cualquier carpeta padre o hija (o sal fuera de la pila para desvanecerla y soltar en Finder u otras apps; las escrituras internas se desactivan en el sandbox de solo lectura del Mac App Store).
-- **Hover en carpetas raíz y animación de cierre pulida (#12 · Directa y Mac App Store):** Desliza el cursor entre carpetas fijadas del Dock para cambiar de pila sin clicar fuera, activa opcionalmente **Abrir pilas de carpetas al pasar el cursor** en Preferencias o en el menú de Pilas (8 idiomas) y disfruta de un cierre del Dock sin saltos.
-- **2.832 aserciones automáticas en CI** verificando redimensionado dinámico, cascadas en pantallas estrechas, identidad de symlinks en drag & drop, *spring-loading* y negociación uniforme de lotes multi-volumen `NSDragOperation`.
+**Novedades en v1.12.0:**
+- **Vistas previas de ventanas en vivo al pasar el cursor ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Directa/Homebrew, opt-in):** Pasa el cursor sobre cualquier app abierta en tus Docks secundarios para ver sus ventanas abiertas y minimizadas en un panel traslúcido (compatible con Dock Abajo, Izquierda y Derecha). Haz clic para traer al frente o desminimizar esa ventana exacta entre monitores y Spaces, o usa los botones **Cerrar (`×`)** y **Minimizar (`−`)** al pasar sobre cada tarjeta.
+- **Privacidad progresiva sin diálogos sorpresa (desactivado por defecto):** Actívalo desde **Preferencias (`⌘,`)** o el menú (**Mostrar vistas previas de ventanas al pasar el cursor**, 8 idiomas). Con Accesibilidad + Grabación de Pantalla (macOS 14+) muestra miniaturas Retina en vivo vía `ScreenCaptureKit` (purgadas al cerrar/reposar); con solo Accesibilidad (o macOS 13) muestra tarjetas compactas con título, insignia de monitor y botones Cerrar/Minimizar. Excluido por completo del binario sandbox del Mac App Store.
+- **2.945 aserciones automáticas en CI** cubriendo emparejamiento estricto mutuo AX↔CG, disposición y límites de pantalla, corredor diagonal del cursor, caché de miniaturas con expiración/época y aislamiento Directa vs. Mac App Store.
 
 **Instalación.** Con Homebrew:
 
@@ -232,9 +243,9 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.11.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.11.0/MultiScreenDock-v1.11.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.12.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.0/MultiScreenDock-v1.12.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
-**Permisos.** No pide Accesibilidad ni Grabación de Pantalla. macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
+**Permisos.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, y la app nunca registra pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en memoria y purgadas al instante). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 
 **Uso.** Clic derecho sobre la barra, o el icono `dock.rectangle` en la barra de menús. Clic abre o activa (y en carpetas fijadas como `Descargas` despliega la **pila nativa** en **Abanico**, **Cuadrícula** o **Lista** con miniaturas QuickLook; ⌥-clic abre la carpeta en el Finder). ⌘-clic muestra el ítem en el Finder (salvo Finder y la Papelera). ⌥-clic oculta la app si ya está delante. Arrastrar archivos a una carpeta los mueve dentro (o los copia con ⌥-arrastrar o entre volúmenes distintos).
 

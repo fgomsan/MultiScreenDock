@@ -2760,6 +2760,378 @@ func testV1110DynamicListSizingInternalDropValidationAndSettings() {
     expect(!L10n.stackHoverOpensRoot.isEmpty, "Localized stackHoverOpensRoot string must be non-empty")
 }
 
+func testV1120WindowPreviewsMatchingLayoutCorridorCacheAndSettings() {
+    let screens: [NSRect] = [
+        NSRect(x: 0, y: 0, width: 1728, height: 1117),
+        NSRect(x: 1728, y: 0, width: 2560, height: 1440)
+    ]
+    let primaryH: CGFloat = 1117
+
+    // 1. AX <-> CG bipartite matching (100% public APIs, deterministic ordering: focused -> visible -> minimized)
+    let axEntries: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Minimized Doc", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: true, isFocused: false, canClose: true, canMinimize: true),
+        .init(index: 1, title: "Background Tab", frameQuartz: CGRect(x: 1850, y: 120, width: 1200, height: 800), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+        .init(index: 2, title: "Active Window", frameQuartz: CGRect(x: 80, y: 80, width: 1100, height: 760), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+    ]
+    let cgEntries: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 501, title: "Active Window", frameQuartz: CGRect(x: 82, y: 80, width: 1100, height: 760), isOnScreen: true, layer: 0),
+        .init(windowID: 502, title: "", frameQuartz: CGRect(x: 1852, y: 121, width: 1200, height: 800), isOnScreen: true, layer: 0),
+        .init(windowID: 503, title: "Tiny Helper", frameQuartz: CGRect(x: 0, y: 0, width: 40, height: 30), isOnScreen: true, layer: 0),
+        .init(windowID: 504, title: "Floating Palette", frameQuartz: CGRect(x: 200, y: 200, width: 400, height: 300), isOnScreen: true, layer: 3),
+        .init(windowID: 505, title: "Other Space Window", frameQuartz: CGRect(x: 2000, y: 150, width: 1000, height: 700), isOnScreen: true, layer: 0)
+    ]
+
+    let merged = WindowPreviewMath.mergeWindows(
+        pid: 4242,
+        appName: "Safari",
+        axWindows: axEntries,
+        cgWindows: cgEntries,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(merged.descriptors.count == 4, "Should include 3 AX windows + 1 unmatched on-screen layer-0 CG window, skipping tiny & layer-3 helpers")
+    expect(merged.descriptors[0].title == "Active Window" && merged.descriptors[0].windowID == 501 && merged.descriptors[0].isFocused,
+           "Focused window must sort first and pair with CGWindowID 501")
+    expect(merged.descriptors[0].screenIndex == 1, "Active Window on primary display must report Display 1")
+    expect(merged.descriptors[1].windowID == 502 && merged.descriptors[1].screenIndex == 2,
+           "Frame proximity match must pair Background Tab with untitled CGWindowID 502 on Display 2")
+    expect(merged.descriptors[2].windowID == 505 && merged.descriptors[2].title == "Other Space Window" && !merged.descriptors[2].canRaise,
+           "Unmatched CG window should remain selectable with app activation fallback")
+    expect(merged.descriptors[3].isMinimized && merged.descriptors[3].screenIndex == nil,
+           "Minimized window must sort last with nil display index")
+    expect(merged.matchedAXIndicesByDescriptorID[merged.descriptors[0].id] == 2,
+           "Matched AX index map must preserve original AX index for Active Window")
+
+    // 1b. Regression (Codex Round 2 P1): swapped-position windows A & B with distinct titles MUST pair by title (A->101, B->102), NEVER cross-wire by geometry!
+    let swappedAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Doc A", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+        .init(index: 1, title: "Doc B", frameQuartz: CGRect(x: 1000, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let swappedCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 101, title: "Doc A", frameQuartz: CGRect(x: 1000, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0),
+        .init(windowID: 102, title: "Doc B", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+    ]
+    let swappedMerged = WindowPreviewMath.mergeWindows(
+        pid: 4242,
+        appName: "Pages",
+        axWindows: swappedAX,
+        cgWindows: swappedCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(swappedMerged.descriptors.count == 2, "Swapped A & B must produce 2 accurately paired descriptors")
+    if let dA = swappedMerged.descriptors.first(where: { $0.title == "Doc A" }),
+       let dB = swappedMerged.descriptors.first(where: { $0.title == "Doc B" }) {
+        expect(dA.windowID == 101 && dB.windowID == 102,
+               "Swapped positions with distinct titles MUST pair Doc A -> 101 and Doc B -> 102 (never cross-wire by geometry)")
+    } else {
+        expect(false, "Expected Doc A and Doc B in swapped merge")
+    }
+
+    // 1c. Regression (Codex Round 2 P1): contradictory non-empty titles at the EXACT same frame MUST NOT pair!
+    let conflictAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Window Alpha", frameQuartz: CGRect(x: 200, y: 200, width: 800, height: 600), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let conflictCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 777, title: "Window Beta", frameQuartz: CGRect(x: 200, y: 200, width: 800, height: 600), isOnScreen: true, layer: 0)
+    ]
+    let conflictMerged = WindowPreviewMath.mergeWindows(
+        pid: 4242,
+        appName: "Editor",
+        axWindows: conflictAX,
+        cgWindows: conflictCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(conflictMerged.descriptors.count == 2, "Contradictory titles at identical frame must remain separate")
+    expect(conflictMerged.descriptors.first(where: { $0.title == "Window Alpha" })?.windowID == 0,
+           "Window Alpha must NOT inherit contradictory Window Beta thumbnail ID 777")
+    expect(conflictMerged.descriptors.first(where: { $0.windowID == 777 })?.canClose == false,
+           "Window Beta CG entry must NOT inherit contradictory Window Alpha destructive Close action")
+
+    // 1c-bis. Regression (Codex Round 3 P1): duplicate identical titles at identical frames with inverted CG order MUST NOT guess by array index!
+    let dupTitleAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Informe", frameQuartz: CGRect(x: 300, y: 200, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+        .init(index: 1, title: "Informe", frameQuartz: CGRect(x: 300, y: 200, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let dupTitleCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 802, title: "Informe", frameQuartz: CGRect(x: 300, y: 200, width: 900, height: 700), isOnScreen: true, layer: 0),
+        .init(windowID: 801, title: "Informe", frameQuartz: CGRect(x: 300, y: 200, width: 900, height: 700), isOnScreen: true, layer: 0)
+    ]
+    let dupTitleMerged = WindowPreviewMath.mergeWindows(
+        pid: 4242,
+        appName: "Word",
+        axWindows: dupTitleAX,
+        cgWindows: dupTitleCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(dupTitleMerged.descriptors.count == 4,
+           "Duplicate identical titles at identical frames must reject ambiguous pairing rather than guessing by array index")
+    expect(dupTitleMerged.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "No ambiguous duplicate-title/duplicate-frame entry may bind a live thumbnail windowID to destructive Close actions")
+
+    // 1c-ter. Regression (Codex Round 4 P1): cascading runner-up ties (AX x=99,101 vs CG x=100,97,97 all titled "Informe") MUST NOT fall through to Y/Z!
+    let cascadeTieAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Informe", frameQuartz: CGRect(x: 99, y: 200, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+        .init(index: 1, title: "Informe", frameQuartz: CGRect(x: 101, y: 200, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let cascadeTieCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 901, title: "Informe", frameQuartz: CGRect(x: 100, y: 200, width: 900, height: 700), isOnScreen: true, layer: 0),
+        .init(windowID: 902, title: "Informe", frameQuartz: CGRect(x: 97, y: 200, width: 900, height: 700), isOnScreen: true, layer: 0),
+        .init(windowID: 903, title: "Informe", frameQuartz: CGRect(x: 97, y: 200, width: 900, height: 700), isOnScreen: true, layer: 0)
+    ]
+    let cascadeTieMerged = WindowPreviewMath.mergeWindows(
+        pid: 4242,
+        appName: "Word",
+        axWindows: cascadeTieAX,
+        cgWindows: cascadeTieCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(cascadeTieMerged.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Strict mutual-unique-best matching must never cascade down to tied runner-up CG windows (Y/Z)")
+    expect(cascadeTieMerged.descriptors.count == 5,
+           "All 2 AX windows and 3 CG windows must remain cleanly separated when top candidate X ties")
+
+    // 1d. Regression (Codex Round 1 P1): ambiguous single-remaining AX + CG windows with different frames & titles MUST NOT cross-pair!
+    let ambiguousAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Secret Draft A", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let ambiguousCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 999, title: "Completely Different Window B", frameQuartz: CGRect(x: 1900, y: 200, width: 1200, height: 800), isOnScreen: true, layer: 0)
+    ]
+    let ambiguousMerged = WindowPreviewMath.mergeWindows(
+        pid: 4242,
+        appName: "Notes",
+        axWindows: ambiguousAX,
+        cgWindows: ambiguousCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(ambiguousMerged.descriptors.count == 2,
+           "Ambiguous mismatched single AX and single CG window must remain separate rather than cross-pairing thumbnail B to action A")
+    if let descA = ambiguousMerged.descriptors.first(where: { $0.title == "Secret Draft A" }),
+       let descB = ambiguousMerged.descriptors.first(where: { $0.windowID == 999 }) {
+        expect(descA.windowID == 0 && descA.canClose, "Unmatched AX window keeps its AX actions with windowID == 0 (no wrong thumbnail)")
+        expect(descB.title == "Completely Different Window B" && !descB.canClose && !descB.canRaise,
+               "Unmatched CG window keeps its thumbnail windowID without destructive AX actions")
+    } else {
+        expect(false, "Expected both separate descriptors A and B in ambiguous merge")
+    }
+
+    // 2. Capture pixel sizing preserves aspect ratio and stays inside Retina bounds
+    let widePx = WindowPreviewMath.capturePixelSize(forWindowFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+    expect(widePx.width == 448 && widePx.height == 252, "16:9 capture should scale cleanly to 448x252 without stretching")
+    let tallPx = WindowPreviewMath.capturePixelSize(forWindowFrame: CGRect(x: 0, y: 0, width: 600, height: 1200))
+    expect(tallPx.height == 280 && tallPx.width == 140, "Tall portrait capture should preserve 1:2 ratio inside 280 px max height")
+    let minPx = WindowPreviewMath.capturePixelSize(forWindowFrame: CGRect(x: 0, y: 0, width: 2000, height: 80))
+    expect(minPx.width <= 448 && minPx.height >= 64, "Ultra-thin window must clamp minimum capture height >= 64 px")
+
+    // 3. Popover layout math across Bottom, Left, Right edges + clamping + scroll activation + footer spacing
+    let visible = NSRect(x: 0, y: 0, width: 1280, height: 800)
+    let bottomAnchor = NSRect(x: 1180, y: 10, width: 44, height: 44)
+    let bottomBar = NSRect(x: 340, y: 6, width: 920, height: 56)
+    let bottomLayout = WindowPreviewMath.computePopoverLayout(
+        cardCount: 3,
+        useThumbnailCards: true,
+        hasFooterHint: false,
+        anchorScreenRect: bottomAnchor,
+        dockBarScreenRect: bottomBar,
+        screenVisibleFrame: visible,
+        edge: .bottom
+    )
+    expect(!bottomLayout.isVerticalStack && !bottomLayout.needsScroll, "3 thumbnail cards on 1280px screen should fit horizontally without scroll")
+    expect(bottomLayout.windowFrame.maxX <= visible.maxX - WindowPreviewMath.screenMargin + 0.5,
+           "Bottom popover near right edge must clamp inside visibleFrame")
+    expect(bottomLayout.windowFrame.minY >= bottomBar.maxY + WindowPreviewMath.anchorGap - 0.5,
+           "Bottom popover must float cleanly above the Dock bar")
+    expect(bottomLayout.footerFrame == nil, "No footer frame when hasFooterHint == false")
+
+    let crowdedBottom = WindowPreviewMath.computePopoverLayout(
+        cardCount: 10,
+        useThumbnailCards: true,
+        hasFooterHint: true,
+        anchorScreenRect: NSRect(x: 600, y: 10, width: 44, height: 44),
+        dockBarScreenRect: bottomBar,
+        screenVisibleFrame: visible,
+        edge: .bottom
+    )
+    expect(crowdedBottom.needsScroll, "10 thumbnail cards on 1280px screen must enable horizontal scroll")
+    expect(crowdedBottom.windowFrame.width <= visible.width - WindowPreviewMath.screenMargin * 2 + 0.5,
+           "Crowded bottom popover must never overflow visibleFrame width")
+    if let fFrame = crowdedBottom.footerFrame {
+        expect(crowdedBottom.scrollViewportFrame.minY >= fFrame.maxY + WindowPreviewMath.footerGap - 0.5,
+               "Scroll viewport must sit strictly above footer button with zero overlap")
+    } else {
+        expect(false, "Expected footerFrame when hasFooterHint == true")
+    }
+
+    let leftLayout = WindowPreviewMath.computePopoverLayout(
+        cardCount: 6,
+        useThumbnailCards: true,
+        hasFooterHint: false,
+        anchorScreenRect: NSRect(x: 10, y: 380, width: 44, height: 44),
+        dockBarScreenRect: NSRect(x: 6, y: 120, width: 56, height: 560),
+        screenVisibleFrame: visible,
+        edge: .left
+    )
+    expect(leftLayout.isVerticalStack && leftLayout.needsScroll, "6 tall cards on 800px height Left Dock must stack vertically and scroll")
+    expect(leftLayout.windowFrame.minX >= 62 + WindowPreviewMath.anchorGap - 0.5,
+           "Left Dock popover must float to the right of the Dock bar")
+    expect(leftLayout.windowFrame.minY >= visible.minY + WindowPreviewMath.screenMargin - 0.5
+        && leftLayout.windowFrame.maxY <= visible.maxY - WindowPreviewMath.screenMargin + 0.5,
+           "Left Dock popover must clamp vertically inside visibleFrame")
+
+    let rightLayout = WindowPreviewMath.computePopoverLayout(
+        cardCount: 2,
+        useThumbnailCards: false,
+        hasFooterHint: true,
+        anchorScreenRect: NSRect(x: 1226, y: 380, width: 44, height: 44),
+        dockBarScreenRect: NSRect(x: 1218, y: 120, width: 56, height: 560),
+        screenVisibleFrame: visible,
+        edge: .right
+    )
+    expect(rightLayout.isVerticalStack && !rightLayout.needsScroll, "2 compact title cards on Right Dock must stack cleanly without scroll")
+    expect(rightLayout.cardSize.height == WindowPreviewMath.compactCardHeight, "Compact fallback must use compactCardHeight")
+    expect(rightLayout.windowFrame.maxX <= 1218 - WindowPreviewMath.anchorGap + 0.5,
+           "Right Dock popover must float to the left of the Dock bar")
+
+    // 3b. Regression (Codex P2 #10): classic ("Always") scrollbar thickness must expand cross-axis viewport so cards are never clipped
+    let legacyCrowdedBottom = WindowPreviewMath.computePopoverLayout(
+        cardCount: 10,
+        useThumbnailCards: true,
+        hasFooterHint: false,
+        anchorScreenRect: NSRect(x: 600, y: 10, width: 44, height: 44),
+        dockBarScreenRect: bottomBar,
+        screenVisibleFrame: visible,
+        edge: .bottom,
+        legacyScrollerThickness: 15.0
+    )
+    expect(legacyCrowdedBottom.needsScroll, "10 cards with legacy scrollbars must scroll horizontally")
+    expect(legacyCrowdedBottom.scrollViewportFrame.height >= WindowPreviewMath.thumbCardHeight + 14.5,
+           "Classic horizontal scrollbar must add 15 pt height so bottom titles are never clipped")
+
+    let legacyCrowdedLeft = WindowPreviewMath.computePopoverLayout(
+        cardCount: 6,
+        useThumbnailCards: true,
+        hasFooterHint: false,
+        anchorScreenRect: NSRect(x: 10, y: 380, width: 44, height: 44),
+        dockBarScreenRect: NSRect(x: 6, y: 120, width: 56, height: 560),
+        screenVisibleFrame: visible,
+        edge: .left,
+        legacyScrollerThickness: 15.0
+    )
+    expect(legacyCrowdedLeft.needsScroll, "6 tall cards with legacy scrollbars on Left Dock must scroll vertically")
+    expect(legacyCrowdedLeft.scrollViewportFrame.width >= WindowPreviewMath.thumbCardWidth + 14.5,
+           "Classic vertical scrollbar must add 15 pt width so right-side close buttons are never clipped")
+
+    // 4. Trapezoidal keep-alive bridging corridor across all 3 edges (Codex P2 #5 regression)
+    let widePopoverBottom = NSRect(x: 12, y: 72, width: 1256, height: 202)
+    let midBottomAnchor = NSRect(x: 600, y: 10, width: 44, height: 44)
+    expect(WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: midBottomAnchor.midX, y: 62),
+        anchorRect: midBottomAnchor,
+        popoverRect: widePopoverBottom,
+        edge: .bottom
+    ), "Pointer crossing straight up between Bottom Dock icon and popover must stay alive")
+    expect(WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: 820, y: 66),
+        anchorRect: midBottomAnchor,
+        popoverRect: widePopoverBottom,
+        edge: .bottom
+    ), "Pointer moving diagonally upward toward a side card inside the trapezoid must stay alive")
+    expect(!WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: 1000, y: 30),
+        anchorRect: midBottomAnchor,
+        popoverRect: widePopoverBottom,
+        edge: .bottom
+    ), "Pointer hovering a different Dock tile (e.g. Trash at x=1000, y=30) must NOT be trapped inside corridor")
+    expect(!WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: 50, y: 750),
+        anchorRect: bottomAnchor,
+        popoverRect: bottomLayout.windowFrame,
+        edge: .bottom
+    ), "Pointer far away from Bottom Dock and popover must NOT stay in corridor")
+    expect(WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: 66, y: 400),
+        anchorRect: NSRect(x: 10, y: 380, width: 44, height: 44),
+        popoverRect: leftLayout.windowFrame,
+        edge: .left
+    ), "Pointer crossing the gap on Left Dock must stay alive")
+    expect(!WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: 24, y: 680),
+        anchorRect: NSRect(x: 10, y: 380, width: 44, height: 44),
+        popoverRect: leftLayout.windowFrame,
+        edge: .left
+    ), "Pointer on a different Left Dock tile must NOT stay in corridor")
+    expect(WindowPreviewMath.isPointInKeepAliveCorridor(
+        point: NSPoint(x: 1212, y: 400),
+        anchorRect: NSRect(x: 1226, y: 380, width: 44, height: 44),
+        popoverRect: rightLayout.windowFrame,
+        edge: .right
+    ), "Pointer crossing the gap on Right Dock must stay alive")
+
+    // 5. Thumbnail cache TTL expiration, epoch invalidation (Codex P2 #3), eviction, and clear
+    let cache = WindowPreviewThumbnailCache(ttl: 1.5, maxEntries: 2)
+    let imgA = NSImage(size: NSSize(width: 10, height: 10))
+    let imgB = NSImage(size: NSSize(width: 10, height: 10))
+    let imgC = NSImage(size: NSSize(width: 10, height: 10))
+    let keyA = WindowPreviewThumbnailCache.cacheKey(windowID: 1, frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let keyB = WindowPreviewThumbnailCache.cacheKey(windowID: 2, frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let keyC = WindowPreviewThumbnailCache.cacheKey(windowID: 3, frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let epoch0 = cache.currentEpoch()
+    expect(cache.store(imgA, forKey: keyA, expectedEpoch: epoch0, now: 100.0), "Store with matching epoch must succeed")
+    cache.store(imgB, forKey: keyB, expectedEpoch: epoch0, now: 100.5)
+    expect(cache.image(forKey: keyA, now: 101.0) != nil, "Thumbnail must hit cache within TTL")
+    expect(cache.image(forKey: keyA, now: 102.0) == nil, "Thumbnail must expire after TTL")
+    cache.store(imgA, forKey: keyA, now: 103.0)
+    cache.store(imgB, forKey: keyB, now: 103.2)
+    cache.store(imgC, forKey: keyC, now: 103.4)
+    expect(cache.image(forKey: keyA, now: 103.5) == nil && cache.image(forKey: keyC, now: 103.5) != nil,
+           "Cache must evict oldest entry when maxEntries is exceeded")
+    cache.clear()
+    expect(cache.image(forKey: keyC, now: 103.5) == nil, "Cache clear must remove all thumbnails")
+    expect(!cache.store(imgA, forKey: keyA, expectedEpoch: epoch0, now: 103.6),
+           "In-flight capture from pre-clear epoch must be rejected after clearCache()")
+    expect(cache.image(forKey: keyA, now: 103.6) == nil,
+           "Cache must remain empty after rejecting stale-epoch store")
+
+    // 6. Opt-in default, App Store / Sandbox strict gating, and 8-language localization
+    let suiteName = "io.github.fgomsan.MultiScreenDock.test.v112.\(UUID().uuidString)"
+    let isolatedDefaults = UserDefaults(suiteName: suiteName)!
+    defer {
+        isolatedDefaults.removePersistentDomain(forName: suiteName)
+        DockSettings.overrideIsAppStoreBuildForTesting = nil
+        DockSettings.overrideIsSandboxedForTesting = nil
+    }
+    let testSettings = DockSettings(defaults: isolatedDefaults)
+    DockSettings.overrideIsAppStoreBuildForTesting = false
+    DockSettings.overrideIsSandboxedForTesting = false
+    expect(testSettings.showWindowPreviewsOnHover == false, "showWindowPreviewsOnHover must default to false (100% opt-in)")
+    testSettings.showWindowPreviewsOnHover = true
+    expect(testSettings.showWindowPreviewsOnHover == true, "showWindowPreviewsOnHover must persist cleanly in Direct/Homebrew builds")
+    DockSettings.overrideIsAppStoreBuildForTesting = true
+    expect(testSettings.showWindowPreviewsOnHover == false, "showWindowPreviewsOnHover must be strictly false in Mac App Store builds")
+    DockSettings.overrideIsAppStoreBuildForTesting = false
+    DockSettings.overrideIsSandboxedForTesting = true
+    expect(testSettings.showWindowPreviewsOnHover == false, "showWindowPreviewsOnHover must be strictly false in App Sandbox")
+    DockSettings.overrideIsSandboxedForTesting = false
+
+    let prevLang = DockSettings.shared.appLanguage
+    defer { DockSettings.shared.appLanguage = prevLang }
+    for lang in AppLanguage.allCases where lang != .system {
+        DockSettings.shared.appLanguage = lang
+        expect(!L10n.showWindowPreviewsOnHover.isEmpty, "L10n.showWindowPreviewsOnHover non-empty for \(lang.rawValue)")
+        expect(!L10n.windowPreviewMinimizedBadge.isEmpty, "L10n.windowPreviewMinimizedBadge non-empty for \(lang.rawValue)")
+        expect(!L10n.windowPreviewDisplayBadge(2).isEmpty, "L10n.windowPreviewDisplayBadge non-empty for \(lang.rawValue)")
+        expect(!L10n.windowPreviewCloseAction.isEmpty, "L10n.windowPreviewCloseAction non-empty for \(lang.rawValue)")
+        expect(!L10n.windowPreviewMinimizeAction.isEmpty, "L10n.windowPreviewMinimizeAction non-empty for \(lang.rawValue)")
+        expect(!L10n.windowPreviewEnableThumbnailsHint.isEmpty, "L10n.windowPreviewEnableThumbnailsHint non-empty for \(lang.rawValue)")
+        expect(!L10n.windowPreviewEnableAccessibilityHint.isEmpty, "L10n.windowPreviewEnableAccessibilityHint non-empty for \(lang.rawValue)")
+    }
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -2791,6 +3163,7 @@ struct TestRunner {
         testV190WindowCyclingAndFolderStackSymlinksAliases()
         testV1100CascadingListHoverPlacementAndSafeTriangle()
         testV1110DynamicListSizingInternalDropValidationAndSettings()
+        testV1120WindowPreviewsMatchingLayoutCorridorCacheAndSettings()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

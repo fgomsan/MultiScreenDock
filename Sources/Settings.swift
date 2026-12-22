@@ -159,6 +159,7 @@ final class DockSettings {
         static let reserveDockSpaceForWindows = "reserveDockSpaceForWindows"
         static let showMenuBarIcon = "showMenuBarIcon"
         static let showNotificationBadges = "showNotificationBadges"
+        static let showWindowPreviewsOnHover = "showWindowPreviewsOnHover"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
         static let didMigrateFullScreenDefaultV143 = "didMigrateFullScreenDefaultV143"
     }
@@ -192,7 +193,8 @@ final class DockSettings {
             Keys.dockPosition: DockPositionPreference.system.rawValue,
             Keys.showSecondaryMenuBar: false,
             Keys.reserveDockSpaceForWindows: false,
-            Keys.showNotificationBadges: true
+            Keys.showNotificationBadges: true,
+            Keys.showWindowPreviewsOnHover: false
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -486,6 +488,18 @@ final class DockSettings {
         }
         set {
             defaults.set(newValue, forKey: Keys.showNotificationBadges)
+            onChange?()
+        }
+    }
+
+    /// Opt-in live window preview popover on hover (Direct / Homebrew builds only; disabled in Mac App Store / Sandbox).
+    var showWindowPreviewsOnHover: Bool {
+        get {
+            guard !Self.effectiveIsSandboxed && !Self.effectiveIsAppStoreBuild else { return false }
+            return defaults.bool(forKey: Keys.showWindowPreviewsOnHover)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.showWindowPreviewsOnHover)
             onChange?()
         }
     }

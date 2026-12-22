@@ -1232,6 +1232,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var unpinnedCheckbox: NSButton!
     private var fullScreenCheckbox: NSButton!
     private var notificationBadgesCheckbox: NSButton?
+    private var windowPreviewsCheckbox: NSButton?
 
     private var displaysCardView: DynamicCardView!
     private var displaysHeaderLabel: NSTextField!
@@ -1370,7 +1371,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         cursorY += visH + 12
 
         // 2. Position, Size & Appearance Card
-        let layoutH: CGFloat = showReserveOption ? 278 : 255
+        let layoutH: CGFloat = showReserveOption ? 301 : 255
         let (layoutCard, layoutHeader) = makeCardContainer(
             frame: NSRect(x: 18, y: cursorY, width: cardW, height: layoutH),
             title: L10n.prefSectionLayoutAndTheme
@@ -1429,6 +1430,11 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
             badgesCb.frame = NSRect(x: 16, y: 250, width: cardW - 32, height: 20)
             layoutCard.addSubview(badgesCb)
             notificationBadgesCheckbox = badgesCb
+
+            let previewsCb = NSButton(checkboxWithTitle: L10n.showWindowPreviewsOnHover, target: self, action: #selector(onWindowPreviewsToggled(_:)))
+            previewsCb.frame = NSRect(x: 16, y: 273, width: cardW - 32, height: 20)
+            layoutCard.addSubview(previewsCb)
+            windowPreviewsCheckbox = previewsCb
         }
 
         rootContent.addSubview(layoutCard)
@@ -1657,6 +1663,11 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
             badgesCb.state = (s.showNotificationBadges && LiveAppMenuIntrospector.isAccessibilityTrusted) ? .on : .off
         }
 
+        if let previewsCb = windowPreviewsCheckbox {
+            previewsCb.title = L10n.showWindowPreviewsOnHover
+            previewsCb.state = s.showWindowPreviewsOnHover ? .on : .off
+        }
+
         // Displays list (deterministic top-down frame layout with per-display Dock position selector)
         displaysContainerView.subviews.forEach { $0.removeFromSuperview() }
         let screens = NSScreen.screens
@@ -1860,6 +1871,19 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
             }
         } else {
             DockBadgeReader.shared.clear()
+        }
+        reloadControlStates()
+    }
+
+    @MainActor
+    @objc private func onWindowPreviewsToggled(_ sender: NSButton) {
+        let enabled = (sender.state == .on)
+        DockSettings.shared.showWindowPreviewsOnHover = enabled
+        if enabled {
+            WindowPreviewController.shared.requestPermissionsIfNeeded()
+        } else {
+            WindowPreviewController.shared.dismiss(animated: false)
+            WindowPreviewController.shared.clearCache()
         }
         reloadControlStates()
     }

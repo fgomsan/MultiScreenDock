@@ -249,20 +249,25 @@ final class MultiScreenController {
         evaluateAutoHideState(at: mousePos)
     }
 
+    @MainActor
     @objc private func handleScreenChange() {
         axFullscreenGeneration &+= 1
         axFullscreenCache.removeAll()
         axFullscreenPendingKeys.removeAll()
         DockWindowSpaceReserver.shared.invalidatePendingAdjustments()
         HoverBubbleController.shared.hide()
+        WindowPreviewController.shared.dismiss(animated: false)
+        WindowPreviewController.shared.clearCache()
         cancelAllPendingTransitions()
         refreshAll(forceLayout: true)
     }
 
+    @MainActor
     @objc private func handleActiveSpaceDidChange() {
         axFullscreenGeneration &+= 1
         axFullscreenCache.removeAll()
         axFullscreenPendingKeys.removeAll()
+        WindowPreviewController.shared.dismiss(animated: false)
         handleWorkspaceEvent()
     }
 
@@ -276,13 +281,17 @@ final class MultiScreenController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
     }
 
+    @MainActor
     @objc private func handleScreensDidSleep() {
         isScreensAsleep = true
+        WindowPreviewController.shared.setSuspended(true)
         syncMouseMonitors(shouldListen: false)
     }
 
+    @MainActor
     @objc private func handleScreensDidWake() {
         isScreensAsleep = false
+        WindowPreviewController.shared.setSuspended(false)
         clockTick()
         DockBadgeReader.shared.refreshIfNeeded(force: true)
         refreshAll(forceLayout: true)

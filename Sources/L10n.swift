@@ -1732,4 +1732,58 @@ enum L10n {
             zh: "启用辅助功能以聚焦单个窗口…"
         )
     }
+
+    // MARK: - Accessibility Permission Guidance (Issue #15 · v1.12.1)
+
+    static var accessibilityRequiredTitle: String {
+        tr(
+            en: "Accessibility Permission Required",
+            es: "Se requiere permiso de Accesibilidad",
+            fr: "Autorisation d’Accessibilité requise",
+            de: "Bedienungshilfen-Berechtigung erforderlich",
+            pt: "Permissão de Acessibilidade necessária",
+            it: "Autorizzazione Accessibilità richiesta",
+            ja: "アクセシビリティ権限が必要です",
+            zh: "需要辅助功能权限"
+        )
+    }
+
+    static func accessibilityRequiredMessage(_ featureName: String) -> String {
+        tr(
+            en: "To use \"\(featureName)\", enable MultiScreenDock in System Settings → Privacy & Security → Accessibility.\n\nIf MultiScreenDock is already listed (for example after an update), toggle it off and back on, or remove and re-add it. Once granted, this option activates automatically.",
+            es: "Para usar «\(featureName)», activa MultiScreenDock en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad.\n\nSi MultiScreenDock ya aparece en la lista (por ejemplo tras una actualización), desactívalo y vuelve a activarlo, o bórralo y añádelo de nuevo. Al concederlo, esta opción se activará automáticamente.",
+            fr: "Pour utiliser « \(featureName) », activez MultiScreenDock dans Réglages Système → Confidentialité et sécurité → Accessibilité.\n\nSi MultiScreenDock figure déjà dans la liste (par exemple après une mise à jour), désactivez-le puis réactivez-le. Une fois accordée, l’option s’activera automatiquement.",
+            de: "Um „\(featureName)“ zu nutzen, aktiviere MultiScreenDock unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen.\n\nFalls MultiScreenDock bereits aufgeführt ist (z. B. nach einem Update), schalte es kurz aus und wieder ein. Danach wird die Option automatisch aktiviert.",
+            pt: "Para usar «\(featureName)», ative o MultiScreenDock em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade.\n\nSe o MultiScreenDock já estiver na lista (por exemplo após uma atualização), desative e ative novamente. Assim que concedida, esta opção será ativada automaticamente.",
+            it: "Per usare «\(featureName)», abilita MultiScreenDock in Impostazioni di Sistema → Privacy e sicurezza → Accessibilità.\n\nSe MultiScreenDock è già presente nell’elenco (ad esempio dopo un aggiornamento), disattivalo e riattivalo. Una volta concessa, l’opzione si attiverà automaticamente.",
+            ja: "「\(featureName)」を使用するには、システム設定 → プライバシーとセキュリティ → アクセシビリティで MultiScreenDock を有効にしてください。\n\nアップデート後など既に一覧にある場合は、一度オフにしてからオンに戻してください。許可されると自動的に有効になります。",
+            zh: "要使用“\(featureName)”，请在系统设置 → 隐私与安全性 → 辅助功能中启用 MultiScreenDock。\n\n如果列表中已存在 MultiScreenDock（例如更新后），请先关闭再重新开启。授权后此选项将自动启用。"
+        )
+    }
+
+    static var openAccessibilitySettings: String {
+        tr(
+            en: "Open Accessibility Settings",
+            es: "Abrir Ajustes de Accesibilidad",
+            fr: "Ouvrir les réglages d’Accessibilité",
+            de: "Bedienungshilfen öffnen",
+            pt: "Abrir Ajustes de Acessibilidade",
+            it: "Apri Impostazioni Accessibilità",
+            ja: "アクセシビリティ設定を開く",
+            zh: "打开辅助功能设置"
+        )
+    }
+
+    static var laterButton: String {
+        tr(
+            en: "Later",
+            es: "Más tarde",
+            fr: "Plus tard",
+            de: "Später",
+            pt: "Mais tarde",
+            it: "Più tardi",
+            ja: "あとで",
+            zh: "稍后"
+        )
+    }
 }

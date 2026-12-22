@@ -163,16 +163,43 @@ enum LiveAppMenuIntrospector {
     private static var cachedMenus: [(title: String, element: AXUIElement)] = []
     private static var cachedTimestamp: CFAbsoluteTime = 0
 
+    private static var isShowingAccessibilityAlert = false
+
     static var isAccessibilityTrusted: Bool {
         guard !DockSettings.effectiveIsSandboxed && !DockSettings.effectiveIsAppStoreBuild else { return false }
         return AXIsProcessTrusted()
     }
 
-    static func promptForAccessibilityTrust() {
+    static func openAccessibilitySystemSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func promptForAccessibilityTrust(featureName: String? = nil) {
         guard !DockSettings.effectiveIsSandboxed && !DockSettings.effectiveIsAppStoreBuild else { return }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [key: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        let trustedNow = AXIsProcessTrustedWithOptions(options)
+        guard !trustedNow, let feature = featureName else { return }
+
+        DispatchQueue.main.async {
+            guard !isShowingAccessibilityAlert, !isAccessibilityTrusted else { return }
+            isShowingAccessibilityAlert = true
+            defer { isShowingAccessibilityAlert = false }
+
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = L10n.accessibilityRequiredTitle
+            alert.informativeText = L10n.accessibilityRequiredMessage(feature)
+            alert.addButton(withTitle: L10n.openAccessibilitySettings)
+            alert.addButton(withTitle: L10n.laterButton)
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                openAccessibilitySystemSettings()
+            }
+        }
     }
 
     static func asAXElement(_ ref: CFTypeRef?) -> AXUIElement? {
@@ -1033,7 +1060,7 @@ final class SecondaryMenuBarPanel: NSPanel, NSMenuDelegate {
     @objc private func openActiveAppMenu(_ sender: NSButton) {
         let menu = NSMenu(title: L10n.menuBarSwitchApp)
         let running = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated
+            $0.activationPolicy == .regular && DockModelReader.isLiveRunningApplication($0)
         }
         for app in running {
             let title = app.localizedName ?? app.bundleIdentifier ?? "App"
@@ -1074,7 +1101,7 @@ final class SecondaryMenuBarPanel: NSPanel, NSMenuDelegate {
     }
 
     @objc private func enableLiveAXMenusPrompt() {
-        LiveAppMenuIntrospector.promptForAccessibilityTrust()
+        LiveAppMenuIntrospector.promptForAccessibilityTrust(featureName: L10n.showSecondaryMenuBar)
     }
 
     @objc private func handleTopLevelAXMenuClick(_ sender: NSButton) {
@@ -1274,6 +1301,12 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     func refreshIfVisible() {
         guard isWindowVisible, !isAdjustingIconSlider else { return }
         reloadControlStates()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if !isAdjustingIconSlider {
+            reloadControlStates()
+        }
     }
 
     private func makeCardContainer(frame: NSRect, title: String) -> (card: DynamicCardView, header: NSTextField) {
@@ -1801,7 +1834,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         let enabled = (sender.state == .on)
         DockSettings.shared.reserveDockSpaceForWindows = enabled
         if enabled && !LiveAppMenuIntrospector.isAccessibilityTrusted {
-            LiveAppMenuIntrospector.promptForAccessibilityTrust()
+            LiveAppMenuIntrospector.promptForAccessibilityTrust(featureName: L10n.reserveDockSpaceForWindows)
         }
     }
 
@@ -1865,7 +1898,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         DockSettings.shared.showNotificationBadges = enabled
         if enabled {
             if !LiveAppMenuIntrospector.isAccessibilityTrusted {
-                LiveAppMenuIntrospector.promptForAccessibilityTrust()
+                LiveAppMenuIntrospector.promptForAccessibilityTrust(featureName: L10n.showNotificationBadges)
             } else {
                 DockBadgeReader.shared.refreshIfNeeded(force: true)
             }

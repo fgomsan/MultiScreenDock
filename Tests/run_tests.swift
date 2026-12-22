@@ -3132,6 +3132,61 @@ func testV1120WindowPreviewsMatchingLayoutCorridorCacheAndSettings() {
     }
 }
 
+func testV1121StaleProcessLivenessAndAccessibilityGuidance() {
+    // 1. Pure ProcessLivenessEvaluator truth table (dead Wine PID, zombie SZOMB, reused PID, sandbox EPERM)
+    expect(!ProcessLivenessEvaluator.isLiveProcess(pid: 0, isTerminated: false, launchDateEpoch: nil, kernelProbe: .alive(isZombie: false, startTimeEpoch: 1000)),
+           "PID 0 must never be treated as live")
+    expect(!ProcessLivenessEvaluator.isLiveProcess(pid: -1, isTerminated: false, launchDateEpoch: nil, kernelProbe: .alive(isZombie: false, startTimeEpoch: 1000)),
+           "Negative PID must never be treated as live")
+    expect(!ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: true, launchDateEpoch: 1000, kernelProbe: .alive(isZombie: false, startTimeEpoch: 1000)),
+           "Terminated NSRunningApplication must never be treated as live")
+    expect(!ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: false, launchDateEpoch: 1000, kernelProbe: .notFound),
+           "Stale LaunchServices entry with dead kernel PID (ESRCH) must be pruned")
+    expect(!ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: false, launchDateEpoch: 1000, kernelProbe: .alive(isZombie: true, startTimeEpoch: 1000)),
+           "Zombie kernel process (SZOMB) must be pruned even if isTerminated is false")
+    expect(!ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: false, launchDateEpoch: 1000, kernelProbe: .alive(isZombie: false, startTimeEpoch: 1500)),
+           "Reused PID whose kernel start time is >30s after launchDate must be pruned")
+    expect(ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: false, launchDateEpoch: 1000, kernelProbe: .alive(isZombie: false, startTimeEpoch: 1002)),
+           "Live non-zombie process within start-time tolerance must be kept")
+    expect(ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: false, launchDateEpoch: nil, kernelProbe: .alive(isZombie: false, startTimeEpoch: 1000)),
+           "Live process without launchDate (e.g. Finder) must be kept")
+    expect(ProcessLivenessEvaluator.isLiveProcess(pid: 4242, isTerminated: false, launchDateEpoch: 1000, kernelProbe: .permissionDenied),
+           "Sandbox EPERM probe fallback must preserve non-terminated app")
+
+    // 2. Real macOS kernel probe on current test process & impossible dead PID
+    let selfPID = ProcessInfo.processInfo.processIdentifier
+    let selfProbe = DockModelReader.probeKernelProcess(selfPID)
+    switch selfProbe {
+    case .alive(let isZombie, let startSec):
+        expect(!isZombie, "Current running test process must not be reported as zombie")
+        expect((startSec ?? 0) > 0, "Current running test process must report a valid kernel start timestamp")
+    default:
+        expect(false, "Current running test process must probe as .alive, got \(selfProbe)")
+    }
+    expect(DockModelReader.probeKernelProcess(-1) == .notFound, "probeKernelProcess(-1) must return .notFound")
+    expect(DockModelReader.probeKernelProcess(0) == .notFound, "probeKernelProcess(0) must return .notFound")
+    expect(DockModelReader.probeKernelProcess(999_999) == .notFound, "probeKernelProcess(999999) must return .notFound")
+    expect(DockModelReader.isLiveRunningApplication(NSRunningApplication.current),
+           "NSRunningApplication.current must pass isLiveRunningApplication")
+    let sig1 = DockModelReader.shared.liveRegularAppsSignature()
+    let sig2 = DockModelReader.shared.liveRegularAppsSignature()
+    expect(sig1.contains("#"), "liveRegularAppsSignature must encode frontmost PID and regular entries")
+    expect(sig1 == sig2, "Consecutive liveRegularAppsSignature calls must be deterministic")
+
+    // 3. Accessibility guidance localization across all 8 languages
+    let prevLang = DockSettings.shared.appLanguage
+    defer { DockSettings.shared.appLanguage = prevLang }
+    for lang in AppLanguage.allCases where lang != .system {
+        DockSettings.shared.appLanguage = lang
+        expect(!L10n.accessibilityRequiredTitle.isEmpty, "L10n.accessibilityRequiredTitle non-empty for \(lang.rawValue)")
+        let msg = L10n.accessibilityRequiredMessage(L10n.showNotificationBadges)
+        expect(!msg.isEmpty && msg.contains(L10n.showNotificationBadges),
+               "L10n.accessibilityRequiredMessage must embed feature name for \(lang.rawValue)")
+        expect(!L10n.openAccessibilitySettings.isEmpty, "L10n.openAccessibilitySettings non-empty for \(lang.rawValue)")
+        expect(!L10n.laterButton.isEmpty, "L10n.laterButton non-empty for \(lang.rawValue)")
+    }
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -3164,6 +3219,7 @@ struct TestRunner {
         testV1100CascadingListHoverPlacementAndSafeTriangle()
         testV1110DynamicListSizingInternalDropValidationAndSettings()
         testV1120WindowPreviewsMatchingLayoutCorridorCacheAndSettings()
+        testV1121StaleProcessLivenessAndAccessibilityGuidance()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

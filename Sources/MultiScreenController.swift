@@ -110,6 +110,8 @@ final class MultiScreenController {
     private var isScreensAsleep: Bool = false
     private var workspaceDebounceWorkItem: DispatchWorkItem?
     private var lastNativeInsetsSignature: String = ""
+    private var lastRunningAppsSignature: String = ""
+    private var lastKnownAccessibilityTrusted: Bool = LiveAppMenuIntrospector.isAccessibilityTrusted
     private var lastMouseEvalTime: CFAbsoluteTime = 0
 
     private init() {}
@@ -350,10 +352,26 @@ final class MultiScreenController {
         let screens = NSScreen.screens
         let hasAnyEnabledScreen = screens.contains { settings.isScreenEnabled($0) }
 
+        let currentAXTrusted = LiveAppMenuIntrospector.isAccessibilityTrusted
+        if currentAXTrusted != lastKnownAccessibilityTrusted {
+            lastKnownAccessibilityTrusted = currentAXTrusted
+            if currentAXTrusted {
+                DockBadgeReader.shared.refreshIfNeeded(force: true)
+            } else {
+                DockBadgeReader.shared.clear()
+            }
+            PreferencesWindowController.shared.refreshIfVisible()
+            refreshAll(forceLayout: false)
+            return
+        }
+
         let plistChanged = hasAnyEnabledScreen && DockModelReader.shared.checkPlistChangedAndReloadIfNeeded()
         let sig = computeNativeInsetsSignature()
-        if plistChanged || sig != lastNativeInsetsSignature {
+        let runningSig = hasAnyEnabledScreen ? DockModelReader.shared.liveRegularAppsSignature() : ""
+        if plistChanged || sig != lastNativeInsetsSignature || (hasAnyEnabledScreen && runningSig != lastRunningAppsSignature) {
             lastNativeInsetsSignature = sig
+            lastRunningAppsSignature = runningSig
+            DockBadgeReader.shared.refreshIfNeeded()
             refreshAll(forceLayout: plistChanged)
             return
         }
@@ -772,6 +790,8 @@ final class MultiScreenController {
         triggerWindowSpaceReservationIfNeeded(screens: screens)
         PreferencesWindowController.shared.refreshIfVisible()
         lastNativeInsetsSignature = computeNativeInsetsSignature()
+        lastRunningAppsSignature = hasAnyEnabledScreen ? DockModelReader.shared.liveRegularAppsSignature() : ""
+        lastKnownAccessibilityTrusted = LiveAppMenuIntrospector.isAccessibilityTrusted
     }
 
     // MARK: - Real-Time Auto-Hide State Machine

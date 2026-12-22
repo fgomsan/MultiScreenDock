@@ -14,7 +14,13 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.12.0
+## What's New in v1.12.1
+
+- **Stale / Ghost App Icon Pruning (`Wine`, CLI & Non-AppKit Processes · [#15](https://github.com/fgomsan/MultiScreenDock/issues/15)):** Validates running apps against live macOS kernel process state (`sysctl` `KERN_PROC_PID` + sandbox-safe `kill(pid, 0)` fallback) to prune dead PIDs (`ESRCH`), POSIX zombies (`SZOMB`), and reused PIDs even when LaunchServices retains a stale `NSRunningApplication` entry, and adds lightweight `0.8 s` live running-app reconciliation so `alwaysVisible` Docks immediately clear apps that exit via `SIGKILL` or change activation policy dynamically.
+- **Guided & Auto-Activating Accessibility Toggle ([#15](https://github.com/fgomsan/MultiScreenDock/issues/15) · Direct / Homebrew):** Clicking **Show Notification Badges** (or any Accessibility-gated toggle) without Accessibility trust now shows a clear localized dialog (all 8 languages) with a direct **Open Accessibility Settings** button — including guidance to re-toggle after updates — and automatically ticks ON and loads badges within `0.8 s` once granted, without restarting MultiScreenDock.
+- **2,994 Automated CI Assertions:** Added full truth-table and live kernel-probe coverage for `ProcessLivenessEvaluator`, `liveRegularAppsSignature`, and all 8-language Accessibility guidance prompts.
+
+### Previous: v1.12.0
 
 - **Opt-In Live Dock Window Previews on Hover ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Direct / Homebrew):** Hover over any running app icon on your extra Docks to preview its open and minimized windows in a sleek frosted glass popover anchored cleanly above (or beside) Bottom, Left, and Right Docks. Click any preview card to raise, unminimize, and focus that exact window across monitors and Spaces, or hover a card to **Close (`×`)** or **Minimize (`−`)** it directly — complete with diagonal safe-corridor pointer tracking, display badges (`Display 1`, `Display 2`…), and horizontal/vertical scrolling when an app has many windows.
 - **Zero-Surprise Multi-Tier Privacy (100 % Opt-In, Off by Default):** Enable **Show window previews on hover** in **Preferences (`⌘,`)** or the menu (8 languages). With **Accessibility + Screen Recording** (macOS 14+), MultiScreenDock shows crisp live Retina `ScreenCaptureKit` window thumbnails (`1.5 s` TTL + instant purge on dismiss/sleep). With **Accessibility only** (or on macOS 13), it renders compact title cards with click-to-focus and Close/Minimize controls. Hovering never fires unexpected macOS Screen Recording dialogs (`CGPreflightScreenCaptureAccess`-gated), and `ScreenCaptureKit` is completely excluded from the sandboxed Mac App Store edition (`#if !APP_STORE`).
@@ -87,7 +93,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.12.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.0/MultiScreenDock-v1.12.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.12.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.1/MultiScreenDock-v1.12.1-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -231,7 +237,11 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.12.0:**
+**Novedades en v1.12.1:**
+- **Eliminación automática de iconos fantasma (`Wine`, binarios CLI · [#15](https://github.com/fgomsan/MultiScreenDock/issues/15)):** Verifica el estado real en el kernel (`sysctl` `KERN_PROC_PID` + fallback seguro en sandbox) para descartar PIDs muertos, zombies (`SZOMB`) o reutilizados y reconcilia los procesos activos cada `0,8 s` incluso en modo *Siempre visible*.
+- **Guía clara y autoactivación de Accesibilidad ([#15](https://github.com/fgomsan/MultiScreenDock/issues/15)):** Al pulsar *Mostrar badges de notificación* sin permiso de Accesibilidad ahora muestra un diálogo claro en los 8 idiomas con botón directo a **Ajustes de Accesibilidad** y activa la casilla automáticamente en cuanto se concede, sin reiniciar la app (**`2.994` aserciones automáticas en CI**).
+
+**Novedades previas en v1.12.0:**
 - **Vistas previas de ventanas en vivo al pasar el cursor ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Directa/Homebrew, opt-in):** Pasa el cursor sobre cualquier app abierta en tus Docks secundarios para ver sus ventanas abiertas y minimizadas en un panel traslúcido (compatible con Dock Abajo, Izquierda y Derecha). Haz clic para traer al frente o desminimizar esa ventana exacta entre monitores y Spaces, o usa los botones **Cerrar (`×`)** y **Minimizar (`−`)** al pasar sobre cada tarjeta.
 - **Privacidad progresiva sin diálogos sorpresa (desactivado por defecto):** Actívalo desde **Preferencias (`⌘,`)** o el menú (**Mostrar vistas previas de ventanas al pasar el cursor**, 8 idiomas). Con Accesibilidad + Grabación de Pantalla (macOS 14+) muestra miniaturas Retina en vivo vía `ScreenCaptureKit` (purgadas al cerrar/reposar); con solo Accesibilidad (o macOS 13) muestra tarjetas compactas con título, insignia de monitor y botones Cerrar/Minimizar. Excluido por completo del binario sandbox del Mac App Store.
 - **2.945 aserciones automáticas en CI** cubriendo emparejamiento estricto mutuo AX↔CG, disposición y límites de pantalla, corredor diagonal del cursor, caché de miniaturas con expiración/época y aislamiento Directa vs. Mac App Store.
@@ -243,7 +253,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.12.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.0/MultiScreenDock-v1.12.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.12.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.1/MultiScreenDock-v1.12.1-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, y la app nunca registra pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en memoria y purgadas al instante). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

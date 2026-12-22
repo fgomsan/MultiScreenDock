@@ -624,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let newValue = !DockSettings.shared.reserveDockSpaceForWindows
         DockSettings.shared.reserveDockSpaceForWindows = newValue
         if newValue && !LiveAppMenuIntrospector.isAccessibilityTrusted {
-            LiveAppMenuIntrospector.promptForAccessibilityTrust()
+            LiveAppMenuIntrospector.promptForAccessibilityTrust(featureName: L10n.reserveDockSpaceForWindows)
         }
     }
 
@@ -684,7 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             DockSettings.shared.showNotificationBadges = true
             if !LiveAppMenuIntrospector.isAccessibilityTrusted {
-                LiveAppMenuIntrospector.promptForAccessibilityTrust()
+                LiveAppMenuIntrospector.promptForAccessibilityTrust(featureName: L10n.showNotificationBadges)
             } else {
                 DockBadgeReader.shared.refreshIfNeeded(force: true)
             }

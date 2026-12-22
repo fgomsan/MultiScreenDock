@@ -1993,7 +1993,7 @@ final class WindowPreviewController {
                 NSWorkspace.shared.open(url)
             }
         case .enableAccessibility:
-            LiveAppMenuIntrospector.promptForAccessibilityTrust()
+            LiveAppMenuIntrospector.promptForAccessibilityTrust(featureName: L10n.showWindowPreviewsOnHover)
         }
     }
 

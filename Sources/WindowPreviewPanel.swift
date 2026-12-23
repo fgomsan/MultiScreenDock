@@ -32,9 +32,30 @@ struct WindowPreviewAXRawEntry: Equatable, Sendable {
     let title: String
     let frameQuartz: CGRect
     let isMinimized: Bool
+    let isMinimizedKnown: Bool
     let isFocused: Bool
     let canClose: Bool
     let canMinimize: Bool
+
+    init(
+        index: Int,
+        title: String,
+        frameQuartz: CGRect,
+        isMinimized: Bool,
+        isMinimizedKnown: Bool = true,
+        isFocused: Bool,
+        canClose: Bool,
+        canMinimize: Bool
+    ) {
+        self.index = index
+        self.title = title
+        self.frameQuartz = frameQuartz
+        self.isMinimized = isMinimized
+        self.isMinimizedKnown = isMinimizedKnown
+        self.isFocused = isFocused
+        self.canClose = canClose
+        self.canMinimize = canMinimize
+    }
 }
 
 struct WindowPreviewCGRawEntry: Equatable, Sendable {
@@ -130,9 +151,93 @@ enum WindowPreviewMath {
         return (outW, outH)
     }
 
+    enum TitleCompatibility: Equatable {
+        case exact
+        case prefixExtension
+        case genericAppName
+        case oneEmpty
+        case conflicting
+    }
+
+    private static let titleSeparatorScalars: Set<Unicode.Scalar> = [
+        " ", "-", "–", "—", "·", "•", "|", ":", "/", "(", "[", ","
+    ]
+
+    /// Classifies title compatibility between an Accessibility window title and a CoreGraphics window title
+    /// belonging to the same app at matching frame geometry. Recognizes real-world macOS divergences such as
+    /// Apple Mail ("Toutes les boîtes – 4608 messages" vs "Toutes les boîtes") and SwiftUI/Electron apps
+    /// like ChatGPT/Music ("ChatGPT" vs "Conversation Title") while strictly rejecting distinct unrelated titles.
+    static func titleCompatibility(axNorm: String, cgNorm: String, appNorm: String) -> TitleCompatibility {
+        if axNorm.isEmpty || cgNorm.isEmpty {
+            return .oneEmpty
+        }
+        if axNorm == cgNorm {
+            return .exact
+        }
+        if !appNorm.isEmpty && ((axNorm == appNorm && cgNorm != appNorm) || (cgNorm == appNorm && axNorm != appNorm)) {
+            return .genericAppName
+        }
+        let shorter = axNorm.count <= cgNorm.count ? axNorm : cgNorm
+        let longer = axNorm.count <= cgNorm.count ? cgNorm : axNorm
+        if shorter.count >= 3 && longer.hasPrefix(shorter) {
+            let boundaryIdx = longer.index(longer.startIndex, offsetBy: shorter.count)
+            if boundaryIdx < longer.endIndex,
+               let nextScalar = longer[boundaryIdx].unicodeScalars.first,
+               titleSeparatorScalars.contains(nextScalar) {
+                return .prefixExtension
+            }
+        }
+        return .conflicting
+    }
+
+    /// Fast 8×8 downsample check rejecting degenerate transparent or pure-black dummy buffers
+    /// that macOS WindowServer can emit for unbacked minimized windows (applied ONLY to minimized targets).
+    static func isUsefulThumbnailImage(_ cgImage: CGImage) -> Bool {
+        guard cgImage.width >= 8, cgImage.height >= 8 else { return false }
+        let sampleW = 8
+        let sampleH = 8
+        var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        return pixels.withUnsafeMutableBytes { rawBuf -> Bool in
+            guard let basePtr = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: basePtr,
+                      width: sampleW,
+                      height: sampleH,
+                      bitsPerComponent: 8,
+                      bytesPerRow: sampleW * 4,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                return true
+            }
+            ctx.interpolationQuality = .low
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+            var hasVisiblePixel = false
+            var hasNonBlackColor = false
+            for i in stride(from: 0, to: bytes.count, by: 4) {
+                let r = bytes[i]
+                let g = bytes[i + 1]
+                let b = bytes[i + 2]
+                let a = bytes[i + 3]
+                if a >= 16 {
+                    hasVisiblePixel = true
+                    if r > 4 || g > 4 || b > 4 {
+                        hasNonBlackColor = true
+                        break
+                    }
+                }
+            }
+            return hasVisiblePixel && hasNonBlackColor
+        }
+    }
+
     /// Deterministically pairs `AXUIElement` windows with CoreGraphics / `ScreenCaptureKit` windows
-    /// using 100% public metadata (frame proximity + unique exact title matching — zero private SPI and
-    /// zero indiscriminate fallback) so a thumbnail can never be bound to a different window's Close/Minimize action.
+    /// using 100% public metadata (frame proximity + visibility separation + exact/safe title matching —
+    /// zero private SPI and zero indiscriminate fallback) so a thumbnail can never be bound to a different
+    /// window's Close/Minimize action while preventing Mail/ChatGPT/Electron single-window duplicates.
     static func mergeWindows(
         pid: pid_t,
         appName: String,
@@ -140,7 +245,8 @@ enum WindowPreviewMath {
         cgWindows: [WindowPreviewCGRawEntry],
         screenFramesAppKit: [NSRect],
         primaryScreenHeight: CGFloat,
-        maxCount: Int = maxPreviewWindows
+        maxCount: Int = maxPreviewWindows,
+        axEnumerationComplete: Bool = true
     ) -> (descriptors: [WindowPreviewDescriptor], matchedAXIndicesByDescriptorID: [String: Int]) {
         let validCG = cgWindows.filter {
             $0.layer == 0 && $0.frameQuartz.width >= 80 && $0.frameQuartz.height >= 60
@@ -154,38 +260,224 @@ enum WindowPreviewMath {
         }
 
         var pairs: [Pair] = []
-        let axTitleCounts = Dictionary(grouping: axWindows.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }, by: { $0 }).mapValues(\.count)
-        let cgTitleCounts = Dictionary(grouping: validCG.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }, by: { $0 }).mapValues(\.count)
+        let normApp = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let axNormTitles = axWindows.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let cgNormTitles = validCG.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let axTitleCounts = Dictionary(grouping: axNormTitles, by: { $0 }).mapValues(\.count)
+        let cgTitleCounts = Dictionary(grouping: cgNormTitles, by: { $0 }).mapValues(\.count)
+        let axExactTitleSet = Set(axNormTitles.filter { !$0.isEmpty })
+
+        // Identify Electron/SwiftUI hidden off-screen backing clones that sit at the EXACT same frame
+        // (`dist == 0.0`) as a live `isOnScreen == true` CG window of the same app, ONLY when:
+        //  - AX enumeration is complete (with all minimized states known),
+        //  - every non-minimized AX window has a STRICTLY UNIQUE, DISTINCT on-screen CG counterpart:
+        //      * exactly one non-conflicting on-screen CG window lies within 16 pt of that AX window,
+        //      * that counterpart is within 2 pt of the AX frame,
+        //      * no two non-minimized AX windows share the same on-screen CG counterpart, and
+        //      * no other non-minimized AX window lies within 16 pt of that counterpart with a non-conflicting title;
+        //  - the hidden off-screen CG sits at exact `dist == 0.0` of one of those uniquely assigned on-screen CG
+        //    counterparts, AND its title is empty (mirroring an empty-titled on-screen CG) or generic `appName`
+        //    (mirroring a specifically-titled non-empty on-screen CG).
+        let nonMinimizedAXIndices = axWindows.enumerated().compactMap { $0.element.isMinimized ? nil : $0.offset }
+        let allMinimizedStatesKnown = axWindows.allSatisfy(\.isMinimizedKnown)
+        let onScreenCGEntries = validCG.enumerated().filter { $0.element.isOnScreen }
+
+        var uniquelyAssignedOnScreenCGIndices = Set<Int>()
+        var allNonMinimizedAXUniquelyOnScreen = axEnumerationComplete && allMinimizedStatesKnown && !nonMinimizedAXIndices.isEmpty
+        if allNonMinimizedAXUniquelyOnScreen {
+            var assignedByAX: [Int: Int] = [:]
+            for ai in nonMinimizedAXIndices {
+                let ax = axWindows[ai]
+                let axTitle = axNormTitles[ai]
+                let nearbyCompatible = onScreenCGEntries.filter { onIdx, onCG in
+                    frameL1Distance(ax.frameQuartz, onCG.frameQuartz) <= 16.0
+                        && titleCompatibility(axNorm: axTitle, cgNorm: cgNormTitles[onIdx], appNorm: normApp) != .conflicting
+                }
+                guard nearbyCompatible.count == 1,
+                      let (onIdx, onCG) = nearbyCompatible.first,
+                      frameL1Distance(ax.frameQuartz, onCG.frameQuartz) <= 2.0 else {
+                    allNonMinimizedAXUniquelyOnScreen = false
+                    break
+                }
+                assignedByAX[ai] = onIdx
+            }
+            if allNonMinimizedAXUniquelyOnScreen {
+                let assignedValues = Array(assignedByAX.values)
+                if Set(assignedValues).count != assignedValues.count {
+                    allNonMinimizedAXUniquelyOnScreen = false
+                } else {
+                    for (ai, onIdx) in assignedByAX {
+                        let onCG = validCG[onIdx]
+                        let onTitle = cgNormTitles[onIdx]
+                        let hasOtherNearbyAX = nonMinimizedAXIndices.contains { otherAI in
+                            otherAI != ai
+                                && frameL1Distance(axWindows[otherAI].frameQuartz, onCG.frameQuartz) <= 16.0
+                                && titleCompatibility(axNorm: axNormTitles[otherAI], cgNorm: onTitle, appNorm: normApp) != .conflicting
+                        }
+                        if hasOtherNearbyAX {
+                            allNonMinimizedAXUniquelyOnScreen = false
+                            break
+                        }
+                    }
+                }
+            }
+            if allNonMinimizedAXUniquelyOnScreen {
+                uniquelyAssignedOnScreenCGIndices = Set(assignedByAX.values)
+            }
+        }
+
+        let isHiddenShadowOfOnScreen: [Bool] = validCG.enumerated().map { idx, cg in
+            guard allNonMinimizedAXUniquelyOnScreen, !cg.isOnScreen else {
+                return false
+            }
+            let cgTitle = cgNormTitles[idx]
+            let isBlank = cgTitle.isEmpty
+            let isGenericApp = !normApp.isEmpty && cgTitle == normApp
+            guard isBlank || isGenericApp else { return false }
+            return uniquelyAssignedOnScreenCGIndices.contains { onIdx in
+                let onCG = validCG[onIdx]
+                guard frameL1Distance(cg.frameQuartz, onCG.frameQuartz) == 0.0 else { return false }
+                let onTitle = cgNormTitles[onIdx]
+                if isBlank {
+                    return onTitle.isEmpty
+                }
+                return !onTitle.isEmpty && onTitle != cgTitle
+            }
+        }
+        let visibleCGExactTitleSet = Set(validCG.enumerated().compactMap { idx, _ -> String? in
+            guard !isHiddenShadowOfOnScreen[idx], !cgNormTitles[idx].isEmpty else { return nil }
+            return cgNormTitles[idx]
+        })
+        let minimizedCGExactTitleSet = Set(validCG.enumerated().compactMap { idx, cg -> String? in
+            guard !isHiddenShadowOfOnScreen[idx], !cg.isOnScreen, !cgNormTitles[idx].isEmpty else { return nil }
+            return cgNormTitles[idx]
+        })
+
+        // Helper verifying that neither endpoint of a relaxed title match (.prefixExtension / .genericAppName)
+        // has any competing non-conflicting title-family partner elsewhere (ignoring geometry distance),
+        // preventing cross-window Close/Minimize bindings across swapped snapshots, Spaces, or minimize transitions.
+        func hasCompetingRelaxedFamilyMatch(axIdx: Int, cgIdx: Int, isMinimized: Bool) -> Bool {
+            let axTitle = axNormTitles[axIdx]
+            let cgTitle = cgNormTitles[cgIdx]
+            let axFrame = axWindows[axIdx].frameQuartz
+            for (otherCI, otherCG) in validCG.enumerated() where otherCI != cgIdx {
+                if isHiddenShadowOfOnScreen[otherCI] { continue }
+                if isMinimized {
+                    if otherCG.isOnScreen { continue }
+                } else {
+                    // Non-minimized AX can own either an on-screen CG or an off-Space CG; ignore only distant
+                    // empty-titled hidden off-screen helpers (e.g. Electron 900x700 scratch surfaces).
+                    if !otherCG.isOnScreen
+                        && cgNormTitles[otherCI].isEmpty
+                        && frameL1Distance(axFrame, otherCG.frameQuartz) > 16.0 {
+                        continue
+                    }
+                }
+                if titleCompatibility(axNorm: axTitle, cgNorm: cgNormTitles[otherCI], appNorm: normApp) != .conflicting {
+                    return true
+                }
+            }
+            // Check ALL other AX windows regardless of `isMinimized`: an off-screen CG can belong to a
+            // non-minimized AX window on another Space, and an on-screen CG can belong to an AX window that
+            // just unminimized between AX and CG snapshots.
+            for otherAI in axWindows.indices where otherAI != axIdx {
+                if titleCompatibility(axNorm: axNormTitles[otherAI], cgNorm: cgTitle, appNorm: normApp) != .conflicting {
+                    return true
+                }
+            }
+            return false
+        }
 
         for (ai, ax) in axWindows.enumerated() {
-            let axNormTitle = ax.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let axNormTitle = axNormTitles[ai]
+            let eligibleCGTitleSet = ax.isMinimized ? minimizedCGExactTitleSet : visibleCGExactTitleSet
             for (ci, cg) in validCG.enumerated() {
-                let cgNormTitle = cg.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let dist = frameL1Distance(ax.frameQuartz, cg.frameQuartz)
-                let sameTitle = !axNormTitle.isEmpty && axNormTitle == cgNormTitle
-                let conflictingDistinctTitles = !axNormTitle.isEmpty && !cgNormTitle.isEmpty && axNormTitle != cgNormTitle
-
-                // Never pair two windows whose non-empty titles explicitly contradict each other,
-                // even if they swapped identical frames between CG and AX snapshots.
-                if conflictingDistinctTitles {
+                // Hard visibility separation (applied only when AX minimized state was reliably decoded):
+                // 1) Known minimized AX windows are never on-screen, so they can never match an on-screen CG window.
+                if ax.isMinimizedKnown && ax.isMinimized && cg.isOnScreen {
+                    continue
+                }
+                // 2) Verified hidden off-screen clones at the exact same frame as an on-screen CG window are excluded
+                //    for ALL AX windows (both non-minimized AND minimized) so neither visible nor minimized windows
+                //    can bind to another window's hidden backing clone.
+                if ax.isMinimizedKnown && isHiddenShadowOfOnScreen[ci] {
                     continue
                 }
 
-                if sameTitle && dist <= 8.0 {
-                    pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 1000 - Int(dist), dist: dist))
-                } else if sameTitle && (axTitleCounts[axNormTitle] == 1) && (cgTitleCounts[cgNormTitle] == 1) {
-                    pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 800, dist: dist))
-                } else if (axNormTitle.isEmpty || cgNormTitle.isEmpty) && !ax.isMinimized && dist <= 16.0 {
-                    pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 600 - Int(dist), dist: dist))
+                let cgNormTitle = cgNormTitles[ci]
+                let dist = frameL1Distance(ax.frameQuartz, cg.frameQuartz)
+                let compat = titleCompatibility(axNorm: axNormTitle, cgNorm: cgNormTitle, appNorm: normApp)
+                if compat == .conflicting {
+                    continue
+                }
+
+                // Strict tier ordering: exact title matches ALWAYS outscore relaxed title matches
+                // (exact+frame 992..1000 > exact-unique 950 > prefix 848..850 > genericAppName 798..800 > oneEmpty 584..600).
+                // Note: entries with `!ax.isMinimizedKnown` still emit `.exact` / `.oneEmpty` candidate edges purely
+                // as blockers against competing sibling AX windows, and are strictly prevented from committing a CG
+                // binding below (`guard axWindows[p.axIdx].isMinimizedKnown`).
+                switch compat {
+                case .exact:
+                    if dist <= 8.0 {
+                        pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 1000 - Int(dist), dist: dist))
+                    } else if (axTitleCounts[axNormTitle] == 1) && (cgTitleCounts[cgNormTitle] == 1) {
+                        pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 950, dist: dist))
+                    }
+                case .prefixExtension:
+                    // Only match prefix/subtitle divergences (e.g. Apple Mail) when AX enumeration completed cleanly,
+                    // all minimized states are known, frames are exact (dist <= 2.0), visibility aligns, and no
+                    // competing title-family partner exists.
+                    if axEnumerationComplete,
+                       allMinimizedStatesKnown,
+                       dist <= 2.0,
+                       (!ax.isMinimized && cg.isOnScreen) || (ax.isMinimized && !cg.isOnScreen),
+                       !eligibleCGTitleSet.contains(axNormTitle),
+                       !axExactTitleSet.contains(cgNormTitle),
+                       !hasCompetingRelaxedFamilyMatch(axIdx: ai, cgIdx: ci, isMinimized: ax.isMinimized) {
+                        pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 850 - Int(dist), dist: dist))
+                    }
+                case .genericAppName:
+                    // Only match generic app-name titles (e.g. ChatGPT / Music) when AX enumeration completed cleanly,
+                    // all minimized states are known, frames are exact (dist <= 2.0), visibility aligns, and no
+                    // competing title-family partner exists.
+                    if axEnumerationComplete,
+                       allMinimizedStatesKnown,
+                       dist <= 2.0,
+                       (!ax.isMinimized && cg.isOnScreen) || (ax.isMinimized && !cg.isOnScreen),
+                       !eligibleCGTitleSet.contains(axNormTitle),
+                       !axExactTitleSet.contains(cgNormTitle),
+                       !hasCompetingRelaxedFamilyMatch(axIdx: ai, cgIdx: ci, isMinimized: ax.isMinimized) {
+                        pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 800 - Int(dist), dist: dist))
+                    }
+                case .oneEmpty:
+                    if dist <= 16.0 {
+                        pairs.append(Pair(axIdx: ai, cgIdx: ci, score: 600 - Int(dist), dist: dist))
+                    }
+                case .conflicting:
+                    break
                 }
             }
         }
 
+        // Any AX window whose minimized state could not be decoded (!isMinimizedKnown) acts as an unconditional
+        // title-compatibility veto on CG bindings: if a CG window has a non-conflicting title with any unknown-state
+        // AX window, refuse to bind that CG window regardless of geometry distance or score so neither the
+        // unknown-state entry nor any known-state sibling can cross-bind onto it.
+        let unknownMinimizedAXIndices = axWindows.enumerated().compactMap { $0.element.isMinimizedKnown ? nil : $0.offset }
+        func isVetoedByUnknownMinimizedAX(cgIdx: Int) -> Bool {
+            guard !unknownMinimizedAXIndices.isEmpty else { return false }
+            let cgNorm = cgNormTitles[cgIdx]
+            return unknownMinimizedAXIndices.contains { uIdx in
+                titleCompatibility(axNorm: axNormTitles[uIdx], cgNorm: cgNorm, appNorm: normApp) != .conflicting
+            }
+        }
+
         // Strict mutual-unique-best matching (100% permutation-invariant, zero greedy cascade or index tie-breaking):
-        // A pair (ax, cg) is accepted IF AND ONLY IF `cg` is the strictly unique top-scoring partner for `ax`
+        // A pair (ax, cg) is accepted IF AND ONLY IF `ax.isMinimizedKnown` is true, no unknown-minimized-state AX
+        // window has a non-conflicting title with `cg`, `cg` is the strictly unique top-scoring partner for `ax`,
         // AND `ax` is the strictly unique top-scoring partner for `cg` across all valid candidates.
-        // Whenever any endpoint ties for first place or loses its top partner, it stays unpaired rather than
-        // falling down to ambiguous lower-scoring candidates.
+        // Whenever any endpoint ties for first place, loses its top partner, has unknown minimized state, or is
+        // vetoed by an unknown-state competitor, it stays unpaired rather than falling down to lower-scoring candidates.
         var bestScoreForAX: [Int: Int] = [:]
         var bestScoreForCG: [Int: Int] = [:]
         for p in pairs {
@@ -208,7 +500,9 @@ enum WindowPreviewMath {
         var axToCG: [Int: Int] = [:]
 
         for p in pairs {
-            guard p.score == bestScoreForAX[p.axIdx],
+            guard axWindows[p.axIdx].isMinimizedKnown,
+                  !isVetoedByUnknownMinimizedAX(cgIdx: p.cgIdx),
+                  p.score == bestScoreForAX[p.axIdx],
                   p.score == bestScoreForCG[p.cgIdx],
                   axBestCounts[p.axIdx] == 1,
                   cgBestCounts[p.cgIdx] == 1 else {
@@ -237,9 +531,17 @@ enum WindowPreviewMath {
             let chosenFrame = (ax.frameQuartz.width >= 80 && ax.frameQuartz.height >= 60)
                 ? ax.frameQuartz
                 : (matchedCG?.frameQuartz ?? ax.frameQuartz)
-            let rawTitle = !ax.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? ax.title
-                : (matchedCG?.title ?? "")
+            let axTrim = ax.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cgTrim = matchedCG?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawTitle: String
+            if axTrim.isEmpty {
+                rawTitle = cgTrim
+            } else if !normApp.isEmpty && axTrim.lowercased() == normApp && !cgTrim.isEmpty && cgTrim.lowercased() != normApp {
+                // Prefer specific document/conversation title from CG when AX only reports the generic app name (e.g., ChatGPT)
+                rawTitle = cgTrim
+            } else {
+                rawTitle = axTrim
+            }
             let title = sanitizeTitle(rawTitle, appName: appName)
             let stableID: String = (winID > 0)
                 ? "cg:\(winID)"
@@ -263,12 +565,12 @@ enum WindowPreviewMath {
             records.append(SortableRecord(descriptor: desc, axOriginalIndex: ax.index, orderRank: ai))
         }
 
-        // Include remaining on-screen CG / SC windows (e.g., when Accessibility is disabled or on another Space)
+        // Include remaining ON-SCREEN CG windows ONLY (e.g., when Accessibility is disabled or an app exposes
+        // an active visible window missing from AX). Never emit unmatched off-screen CG windows (`!cg.isOnScreen`)
+        // as standalone cards: macOS apps (Mail, Safari, Electron/Claude, Obsidian) keep closed/hidden off-screen
+        // layer-0 backing sheets that are not real user windows.
         for (ci, cg) in validCG.enumerated() where !usedCG.contains(ci) {
-            let trimmedTitle = cg.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !axWindows.isEmpty && !cg.isOnScreen && trimmedTitle.isEmpty {
-                continue
-            }
+            guard cg.isOnScreen else { continue }
             let title = sanitizeTitle(cg.title, appName: appName)
             let dispIdx = displayIndex(forQuartzFrame: cg.frameQuartz, screenFramesAppKit: screenFramesAppKit, primaryScreenHeight: primaryScreenHeight)
             let desc = WindowPreviewDescriptor(
@@ -464,24 +766,31 @@ enum WindowPreviewMath {
 // MARK: - Thumbnail Cache (Bounded TTL, Epoch-Guarded, Thread-Safe)
 
 final class WindowPreviewThumbnailCache: @unchecked Sendable {
-    private struct Entry {
+    struct CachedThumbnail {
         let image: NSImage
-        let storedAt: CFAbsoluteTime
+        let capturedAt: CFAbsoluteTime
     }
 
     private let lock = NSLock()
-    private var entries: [String: Entry] = [:]
+    private var entries: [String: CachedThumbnail] = [:]
+    private var lastKnownEntries: [String: CachedThumbnail] = [:]
     private var epoch: UInt64 = 0
-    private let ttl: CFAbsoluteTime
+    let ttl: CFAbsoluteTime
+    let lastKnownTTL: CFAbsoluteTime
     private let maxEntries: Int
 
-    init(ttl: CFAbsoluteTime = 1.5, maxEntries: Int = 32) {
+    init(ttl: CFAbsoluteTime = 1.5, lastKnownTTL: CFAbsoluteTime = 300.0, maxEntries: Int = 32) {
         self.ttl = ttl
+        self.lastKnownTTL = lastKnownTTL
         self.maxEntries = maxEntries
     }
 
     static func cacheKey(windowID: CGWindowID, frame: CGRect) -> String {
         "\(windowID)|\(Int(round(frame.width)))x\(Int(round(frame.height)))"
+    }
+
+    static func lastKnownKey(pid: pid_t, windowID: CGWindowID) -> String {
+        "\(pid)|\(windowID)"
     }
 
     func currentEpoch() -> UInt64 {
@@ -490,37 +799,86 @@ final class WindowPreviewThumbnailCache: @unchecked Sendable {
         return epoch
     }
 
-    func image(forKey key: String, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> NSImage? {
+    func entry(forKey key: String, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> CachedThumbnail? {
         lock.lock()
         defer { lock.unlock() }
-        guard let entry = entries[key] else { return nil }
-        if (now - entry.storedAt) > ttl {
+        guard let item = entries[key] else { return nil }
+        if (now - item.capturedAt) > ttl {
             entries.removeValue(forKey: key)
             return nil
         }
-        return entry.image
+        return item
+    }
+
+    func image(forKey key: String, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> NSImage? {
+        entry(forKey: key, now: now)?.image
+    }
+
+    /// Returns the most recent valid volatile-RAM snapshot + original capture timestamp for `(pid, windowID)`
+    /// so minimized windows whose WindowServer backing store paused still display actual window content until
+    /// `lastKnownTTL` expires or `clear()` / sleep wipes memory.
+    func lastKnownEntry(forKey key: String, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> CachedThumbnail? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let item = lastKnownEntries[key] else { return nil }
+        if (now - item.capturedAt) > lastKnownTTL {
+            lastKnownEntries.removeValue(forKey: key)
+            return nil
+        }
+        return item
+    }
+
+    func lastKnownImage(forKey key: String, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> NSImage? {
+        lastKnownEntry(forKey: key, now: now)?.image
     }
 
     @discardableResult
-    func store(_ image: NSImage, forKey key: String, expectedEpoch: UInt64? = nil, now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Bool {
+    func store(
+        _ image: NSImage,
+        forKey key: String,
+        lastKnownKey: String? = nil,
+        expectedEpoch: UInt64? = nil,
+        capturedAt: CFAbsoluteTime? = nil,
+        now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if let expected = expectedEpoch, epoch != expected {
             return false
         }
-        entries[key] = Entry(image: image, storedAt: now)
-        if entries.count > maxEntries {
-            let expiredKeys = entries.filter { (now - $0.value.storedAt) > ttl }.map(\.key)
-            for k in expiredKeys { entries.removeValue(forKey: k) }
-            while entries.count > maxEntries {
-                if let oldest = entries.min(by: { $0.value.storedAt < $1.value.storedAt })?.key {
-                    entries.removeValue(forKey: oldest)
-                } else {
-                    break
+        let stamp = capturedAt ?? now
+        var storedAny = false
+        if (now - stamp) <= ttl {
+            entries[key] = CachedThumbnail(image: image, capturedAt: stamp)
+            storedAny = true
+            if entries.count > maxEntries {
+                let expiredKeys = entries.filter { (now - $0.value.capturedAt) > ttl }.map(\.key)
+                for k in expiredKeys { entries.removeValue(forKey: k) }
+                while entries.count > maxEntries {
+                    if let oldest = entries.min(by: { $0.value.capturedAt < $1.value.capturedAt })?.key {
+                        entries.removeValue(forKey: oldest)
+                    } else {
+                        break
+                    }
                 }
             }
         }
-        return true
+        if let lkKey = lastKnownKey, (now - stamp) <= lastKnownTTL {
+            lastKnownEntries[lkKey] = CachedThumbnail(image: image, capturedAt: stamp)
+            storedAny = true
+            if lastKnownEntries.count > maxEntries {
+                let expiredLK = lastKnownEntries.filter { (now - $0.value.capturedAt) > lastKnownTTL }.map(\.key)
+                for k in expiredLK { lastKnownEntries.removeValue(forKey: k) }
+                while lastKnownEntries.count > maxEntries {
+                    if let oldest = lastKnownEntries.min(by: { $0.value.capturedAt < $1.value.capturedAt })?.key {
+                        lastKnownEntries.removeValue(forKey: oldest)
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+        return storedAny
     }
 
     func clear() {
@@ -528,6 +886,7 @@ final class WindowPreviewThumbnailCache: @unchecked Sendable {
         defer { lock.unlock() }
         epoch &+= 1
         entries.removeAll()
+        lastKnownEntries.removeAll()
     }
 }
 
@@ -845,11 +1204,13 @@ private final class WindowPreviewCardView: NSView {
         guard useThumbnailStyle else { return }
         if let image = image {
             thumbImageView.image = image
+            thumbImageView.alphaValue = descriptor.isMinimized ? 0.86 : 1.0
             thumbImageView.isHidden = false
             placeholderIconView.isHidden = true
             cornerIconView.isHidden = false
         } else {
             thumbImageView.image = nil
+            thumbImageView.alphaValue = 1.0
             thumbImageView.isHidden = true
             placeholderIconView.isHidden = false
             cornerIconView.isHidden = true
@@ -1019,6 +1380,8 @@ private enum WindowPreviewCaptureWorker {
         let windowID: CGWindowID
         let descID: String
         let cacheKey: String
+        let lastKnownKey: String
+        let isMinimized: Bool
     }
 
     static func readCGWindowsSynchronously(forPID pid: pid_t) -> [WindowPreviewCGRawEntry] {
@@ -1057,7 +1420,7 @@ private enum WindowPreviewCaptureWorker {
         forPID pid: pid_t,
         token: UInt64,
         tokenBox: WindowPreviewTokenBox
-    ) -> (entries: [WindowPreviewAXRawEntry], elementsByIndex: [Int: AXUIElement]) {
+    ) -> (entries: [WindowPreviewAXRawEntry], elementsByIndex: [Int: AXUIElement], isComplete: Bool) {
         let deadline = CFAbsoluteTimeGetCurrent() + 0.25
         let appElem = AXUIElementCreateApplication(pid)
         LiveAppMenuIntrospector.applyTimeout(appElem, seconds: 0.15)
@@ -1065,7 +1428,7 @@ private enum WindowPreviewCaptureWorker {
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElem, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let axWindows = windowsRef as? [AXUIElement] else {
-            return ([], [:])
+            return ([], [:], false)
         }
 
         var focusedElem: AXUIElement?
@@ -1080,21 +1443,29 @@ private enum WindowPreviewCaptureWorker {
 
         var entries: [WindowPreviewAXRawEntry] = []
         var elementsByIndex: [Int: AXUIElement] = [:]
+        var isComplete = axWindows.count <= 24
 
         for (idx, win) in axWindows.prefix(24).enumerated() {
             if !tokenBox.isCurrent(token) || CFAbsoluteTimeGetCurrent() >= deadline {
+                isComplete = false
                 break
             }
             LiveAppMenuIntrospector.applyTimeout(win, seconds: 0.08)
 
             var roleRef: CFTypeRef?
             let roleErr = AXUIElementCopyAttributeValue(win, kAXRoleAttribute as CFString, &roleRef)
-            if roleErr == .cannotComplete { break }
+            if roleErr == .cannotComplete {
+                isComplete = false
+                break
+            }
             let role = (roleErr == .success) ? (roleRef as? String) : nil
 
             var subroleRef: CFTypeRef?
             let subroleErr = AXUIElementCopyAttributeValue(win, kAXSubroleAttribute as CFString, &subroleRef)
-            if subroleErr == .cannotComplete { break }
+            if subroleErr == .cannotComplete {
+                isComplete = false
+                break
+            }
             let subrole = (subroleErr == .success) ? (subroleRef as? String) : nil
 
             guard WindowCyclerMath.isCycleableWindow(role: role, subrole: subrole) else {
@@ -1102,29 +1473,67 @@ private enum WindowPreviewCaptureWorker {
             }
 
             var minRef: CFTypeRef?
-            let isMin = (AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success)
-                && ((minRef as? NSNumber)?.boolValue == true)
+            let minErr = AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef)
+            if minErr == .cannotComplete {
+                isComplete = false
+                break
+            }
+            let isMin: Bool
+            let isMinKnown: Bool
+            if minErr == .success, let minNum = minRef as? NSNumber {
+                isMin = minNum.boolValue
+                isMinKnown = true
+            } else {
+                isMin = false
+                isMinKnown = false
+                isComplete = false
+            }
 
             var titleRef: CFTypeRef?
             let titleErr = AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef)
-            if titleErr == .cannotComplete { break }
+            if titleErr == .cannotComplete {
+                isComplete = false
+                break
+            }
             let title = (titleErr == .success) ? ((titleRef as? String) ?? "") : ""
 
             var pos = CGPoint.zero
             var posRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef) == .success,
-               let posVal = posRef, CFGetTypeID(posVal) == AXValueGetTypeID() {
-                AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &pos)
+            let posErr = AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef)
+            if posErr == .cannotComplete {
+                isComplete = false
+                break
+            }
+            let posOK: Bool
+            if posErr == .success,
+               let posVal = posRef,
+               CFGetTypeID(posVal) == AXValueGetTypeID(),
+               AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &pos) {
+                posOK = true
+            } else {
+                posOK = false
+                isComplete = false
             }
 
             var size = CGSize.zero
             var sizeRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef) == .success,
-               let sizeVal = sizeRef, CFGetTypeID(sizeVal) == AXValueGetTypeID() {
-                AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &size)
+            let sizeErr = AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef)
+            if sizeErr == .cannotComplete {
+                isComplete = false
+                break
+            }
+            let sizeOK: Bool
+            if sizeErr == .success,
+               let sizeVal = sizeRef,
+               CFGetTypeID(sizeVal) == AXValueGetTypeID(),
+               AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &size) {
+                sizeOK = true
+            } else {
+                sizeOK = false
+                isComplete = false
             }
 
-            if !isMin && (size.width < 80 || size.height < 60) {
+            if !isMin && (!posOK || !sizeOK || size.width < 80 || size.height < 60) {
                 continue
             }
 
@@ -1143,6 +1552,7 @@ private enum WindowPreviewCaptureWorker {
                 title: title,
                 frameQuartz: CGRect(origin: pos, size: size),
                 isMinimized: isMin,
+                isMinimizedKnown: isMinKnown,
                 isFocused: isFocused,
                 canClose: hasClose,
                 canMinimize: hasMinBtn || isMin
@@ -1150,7 +1560,7 @@ private enum WindowPreviewCaptureWorker {
             elementsByIndex[idx] = win
         }
 
-        return (entries, elementsByIndex)
+        return (entries, elementsByIndex, isComplete)
     }
 
     enum AXWindowPresence: Equatable, Sendable {
@@ -1183,7 +1593,7 @@ private enum WindowPreviewCaptureWorker {
         captureTokenBox: WindowPreviewTokenBox,
         cache: WindowPreviewThumbnailCache,
         cacheEpoch: UInt64,
-        onThumbnail: @MainActor @escaping (String, NSImage, UInt64, UInt64) -> Void
+        onThumbnail: @MainActor @escaping (String, NSImage, CFAbsoluteTime, UInt64, UInt64) -> Void
     ) async {
         guard !Task.isCancelled,
               sessionTokenBox.isCurrent(sessionToken),
@@ -1203,7 +1613,7 @@ private enum WindowPreviewCaptureWorker {
                     .map { ($0.windowID, $0) }
             )
 
-            await withTaskGroup(of: (String, String, CGImage?).self) { group in
+            await withTaskGroup(of: (String, String, String, Bool, CGImage?).self) { group in
                 var inFlight = 0
                 for target in targets {
                     guard !Task.isCancelled,
@@ -1213,16 +1623,18 @@ private enum WindowPreviewCaptureWorker {
                         continue
                     }
                     if inFlight >= 6 {
-                        if let (descID, cacheKey, cgImg) = await group.next() {
+                        if let (descID, cacheKey, lkKey, isMin, cgImg) = await group.next() {
                             inFlight -= 1
                             if !Task.isCancelled,
                                sessionTokenBox.isCurrent(sessionToken),
                                captureTokenBox.isCurrent(captureToken),
-                               let cgImg = cgImg {
+                               let cgImg = cgImg,
+                               (!isMin || WindowPreviewMath.isUsefulThumbnailImage(cgImg)) {
                                 await deliverCapturedImage(
                                     cgImg,
                                     descID: descID,
                                     cacheKey: cacheKey,
+                                    lastKnownKey: lkKey,
                                     sessionToken: sessionToken,
                                     sessionTokenBox: sessionTokenBox,
                                     captureToken: captureToken,
@@ -1243,7 +1655,7 @@ private enum WindowPreviewCaptureWorker {
                     inFlight += 1
                     let px = WindowPreviewMath.capturePixelSize(forWindowFrame: scWin.frame)
                     group.addTask {
-                        guard !Task.isCancelled else { return (target.descID, target.cacheKey, nil) }
+                        guard !Task.isCancelled else { return (target.descID, target.cacheKey, target.lastKnownKey, target.isMinimized, nil) }
                         let filter = SCContentFilter(desktopIndependentWindow: scWin)
                         let cfg = SCStreamConfiguration()
                         cfg.width = px.width
@@ -1252,21 +1664,22 @@ private enum WindowPreviewCaptureWorker {
                         cfg.scalesToFit = true
                         cfg.shouldBeOpaque = false
                         let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-                        return (target.descID, target.cacheKey, cgImg)
+                        return (target.descID, target.cacheKey, target.lastKnownKey, target.isMinimized, cgImg)
                     }
                 }
-                for await (descID, cacheKey, cgImg) in group {
+                for await (descID, cacheKey, lkKey, isMin, cgImg) in group {
                     guard !Task.isCancelled,
                           sessionTokenBox.isCurrent(sessionToken),
                           captureTokenBox.isCurrent(captureToken) else {
                         group.cancelAll()
                         return
                     }
-                    if let cgImg = cgImg {
+                    if let cgImg = cgImg, (!isMin || WindowPreviewMath.isUsefulThumbnailImage(cgImg)) {
                         await deliverCapturedImage(
                             cgImg,
                             descID: descID,
                             cacheKey: cacheKey,
+                            lastKnownKey: lkKey,
                             sessionToken: sessionToken,
                             sessionTokenBox: sessionTokenBox,
                             captureToken: captureToken,
@@ -1288,30 +1701,38 @@ private enum WindowPreviewCaptureWorker {
         _ cgImage: CGImage,
         descID: String,
         cacheKey: String,
+        lastKnownKey: String,
         sessionToken: UInt64,
         sessionTokenBox: WindowPreviewTokenBox,
         captureToken: UInt64,
         captureTokenBox: WindowPreviewTokenBox,
         cache: WindowPreviewThumbnailCache,
         cacheEpoch: UInt64,
-        onThumbnail: @MainActor @escaping (String, NSImage, UInt64, UInt64) -> Void
+        onThumbnail: @MainActor @escaping (String, NSImage, CFAbsoluteTime, UInt64, UInt64) -> Void
     ) async {
         guard !Task.isCancelled,
               sessionTokenBox.isCurrent(sessionToken),
               captureTokenBox.isCurrent(captureToken) else { return }
+        let capturedAt = CFAbsoluteTimeGetCurrent()
         let nsImage = NSImage(
             cgImage: cgImage,
             size: NSSize(width: CGFloat(cgImage.width) / 2.0, height: CGFloat(cgImage.height) / 2.0)
         )
         // Atomically guard cache store against intervening clearCache() / disable / sleep
-        guard cache.store(nsImage, forKey: cacheKey, expectedEpoch: cacheEpoch) else { return }
-        await onThumbnail(descID, nsImage, sessionToken, captureToken)
+        guard cache.store(nsImage, forKey: cacheKey, lastKnownKey: lastKnownKey, expectedEpoch: cacheEpoch, capturedAt: capturedAt, now: capturedAt) else { return }
+        await onThumbnail(descID, nsImage, capturedAt, sessionToken, captureToken)
     }
 }
 
 @MainActor
 final class WindowPreviewController {
     static let shared = WindowPreviewController()
+
+    private struct SessionThumbnail {
+        let image: NSImage
+        let capturedAt: CFAbsoluteTime
+        let isFallback: Bool
+    }
 
     private struct ActiveSession {
         let sessionToken: UInt64
@@ -1329,7 +1750,7 @@ final class WindowPreviewController {
         let footerKind: FooterHintKind?
         var descriptors: [WindowPreviewDescriptor]
         var axElementsByID: [String: AXUIElement]
-        var sessionThumbnailsByID: [String: NSImage]
+        var sessionThumbnailsByID: [String: SessionThumbnail]
     }
 
     private enum FooterHintKind {
@@ -1351,6 +1772,7 @@ final class WindowPreviewController {
     private var pendingHoverKey: String?
     private weak var pendingHoverBarPanel: DockBarPanel?
     private var dismissGraceWorkItem: DispatchWorkItem?
+    private var fallbackExpiryWorkItem: DispatchWorkItem?
     private var isSuspended = false
     private var isDismissing = false
 
@@ -1401,6 +1823,7 @@ final class WindowPreviewController {
         captureTokenBox.invalidate()
         activeCaptureTask?.cancel()
         activeCaptureTask = nil
+        cancelFallbackExpiry()
         thumbnailCache.clear()
         if var liveSession = activeSession {
             liveSession.sessionThumbnailsByID.removeAll()
@@ -1578,6 +2001,7 @@ final class WindowPreviewController {
         activeCaptureTask = nil
         cancelPendingHover()
         cancelDismissGrace()
+        cancelFallbackExpiry()
         removeInteractionMonitors()
 
         let previousBar = activeSession?.barPanel
@@ -1667,7 +2091,7 @@ final class WindowPreviewController {
         LiveAppMenuIntrospector.axQueue.async { [weak self, weak barPanel] in
             guard tokenBox.isCurrent(fetchToken) else { return }
 
-            let axResult: (entries: [WindowPreviewAXRawEntry], elementsByIndex: [Int: AXUIElement])
+            let axResult: (entries: [WindowPreviewAXRawEntry], elementsByIndex: [Int: AXUIElement], isComplete: Bool)
             if axTrusted {
                 axResult = WindowPreviewCaptureWorker.readAXWindowsSynchronously(
                     forPID: pid,
@@ -1675,7 +2099,7 @@ final class WindowPreviewController {
                     tokenBox: tokenBox
                 )
             } else {
-                axResult = ([], [:])
+                axResult = ([], [:], false)
             }
 
             guard tokenBox.isCurrent(fetchToken) else { return }
@@ -1686,7 +2110,8 @@ final class WindowPreviewController {
                 axWindows: axResult.entries,
                 cgWindows: cgEntries,
                 screenFramesAppKit: screenFrames,
-                primaryScreenHeight: primaryHeight
+                primaryScreenHeight: primaryHeight,
+                axEnumerationComplete: axResult.isComplete
             )
 
             var axByID: [String: SendableAXElement] = [:]
@@ -1795,19 +2220,44 @@ final class WindowPreviewController {
         }
 
         var targets: [WindowPreviewCaptureWorker.CaptureTarget] = []
+        let now = CFAbsoluteTimeGetCurrent()
         let existingSessionThumbs = activeSession?.sessionThumbnailsByID ?? [:]
-        for desc in descriptors where desc.windowID > 0 && !desc.isMinimized {
-            if existingSessionThumbs[desc.id] != nil {
+        for desc in descriptors where desc.windowID > 0 {
+            if let existing = existingSessionThumbs[desc.id],
+               !existing.isFallback,
+               (now - existing.capturedAt) <= thumbnailCache.ttl {
                 continue
             }
             let key = WindowPreviewThumbnailCache.cacheKey(windowID: desc.windowID, frame: desc.frameQuartz)
-            if let cached = thumbnailCache.image(forKey: key) {
-                activeSession?.sessionThumbnailsByID[desc.id] = cached
-                panel.cardViewsByID[desc.id]?.setThumbnail(cached)
+            let lkKey = WindowPreviewThumbnailCache.lastKnownKey(pid: pid, windowID: desc.windowID)
+            if let liveEntry = thumbnailCache.entry(forKey: key, now: now) {
+                activeSession?.sessionThumbnailsByID[desc.id] = SessionThumbnail(
+                    image: liveEntry.image,
+                    capturedAt: liveEntry.capturedAt,
+                    isFallback: false
+                )
+                panel.cardViewsByID[desc.id]?.setThumbnail(liveEntry.image)
             } else {
-                targets.append(.init(windowID: desc.windowID, descID: desc.id, cacheKey: key))
+                // For minimized windows, paint the last known in-RAM snapshot immediately (keeping its original
+                // capture timestamp & isFallback=true so it never ages out silently or skips live refresh).
+                if desc.isMinimized, let fallbackEntry = thumbnailCache.lastKnownEntry(forKey: lkKey, now: now) {
+                    activeSession?.sessionThumbnailsByID[desc.id] = SessionThumbnail(
+                        image: fallbackEntry.image,
+                        capturedAt: fallbackEntry.capturedAt,
+                        isFallback: true
+                    )
+                    panel.cardViewsByID[desc.id]?.setThumbnail(fallbackEntry.image)
+                }
+                targets.append(.init(
+                    windowID: desc.windowID,
+                    descID: desc.id,
+                    cacheKey: key,
+                    lastKnownKey: lkKey,
+                    isMinimized: desc.isMinimized
+                ))
             }
         }
+        scheduleFallbackExpiryIfNeeded()
         guard !targets.isEmpty else { return }
 
         let tokenBox = sessionTokenBox
@@ -1826,7 +2276,7 @@ final class WindowPreviewController {
                 captureTokenBox: capBox,
                 cache: cache,
                 cacheEpoch: cacheEpoch
-            ) { descID, nsImage, deliveredSessionToken, deliveredCaptureToken in
+            ) { descID, nsImage, capturedAt, deliveredSessionToken, deliveredCaptureToken in
                 guard !Task.isCancelled,
                       let self = self,
                       !self.isSuspended,
@@ -1834,15 +2284,70 @@ final class WindowPreviewController {
                       self.captureTokenBox.isCurrent(deliveredCaptureToken),
                       var liveSession = self.activeSession,
                       liveSession.sessionToken == deliveredSessionToken,
-                      let liveDesc = liveSession.descriptors.first(where: { $0.id == descID }),
-                      !liveDesc.isMinimized else {
+                      liveSession.descriptors.contains(where: { $0.id == descID }) else {
                     return
                 }
-                liveSession.sessionThumbnailsByID[descID] = nsImage
+                liveSession.sessionThumbnailsByID[descID] = SessionThumbnail(
+                    image: nsImage,
+                    capturedAt: capturedAt,
+                    isFallback: false
+                )
                 self.activeSession = liveSession
                 self.panel.cardViewsByID[descID]?.setThumbnail(nsImage)
+                self.scheduleFallbackExpiryIfNeeded()
             }
         }
+    }
+
+    private func cancelFallbackExpiry() {
+        fallbackExpiryWorkItem?.cancel()
+        fallbackExpiryWorkItem = nil
+    }
+
+    private func scheduleFallbackExpiryIfNeeded() {
+        cancelFallbackExpiry()
+        guard isVisible, let session = activeSession else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        var soonestRemaining: TimeInterval?
+        for (id, thumb) in session.sessionThumbnailsByID {
+            let isMin = session.descriptors.first(where: { $0.id == id })?.isMinimized ?? false
+            guard thumb.isFallback || isMin else { continue }
+            let remaining = thumbnailCache.lastKnownTTL - (now - thumb.capturedAt)
+            if remaining <= 0 {
+                soonestRemaining = 0.01
+                break
+            }
+            soonestRemaining = min(soonestRemaining ?? remaining, remaining)
+        }
+        guard let delay = soonestRemaining else { return }
+        let expectedToken = session.sessionToken
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self,
+                      self.isVisible,
+                      var liveSession = self.activeSession,
+                      liveSession.sessionToken == expectedToken else {
+                    return
+                }
+                self.fallbackExpiryWorkItem = nil
+                let ts = CFAbsoluteTimeGetCurrent()
+                var changed = false
+                for (id, thumb) in liveSession.sessionThumbnailsByID {
+                    let isMin = liveSession.descriptors.first(where: { $0.id == id })?.isMinimized ?? false
+                    if (thumb.isFallback || isMin) && (ts - thumb.capturedAt) > self.thumbnailCache.lastKnownTTL {
+                        liveSession.sessionThumbnailsByID.removeValue(forKey: id)
+                        self.panel.cardViewsByID[id]?.setThumbnail(nil)
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.activeSession = liveSession
+                }
+                self.scheduleFallbackExpiryIfNeeded()
+            }
+        }
+        fallbackExpiryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     // MARK: - Popover Presentation & Layout
@@ -1914,14 +2419,23 @@ final class WindowPreviewController {
 
         let showDisplayBadge = NSScreen.screens.count > 1
 
+        let now = CFAbsoluteTimeGetCurrent()
         for (idx, desc) in session.descriptors.enumerated() where idx < layout.cardFrames.count {
             let cachedThumb: NSImage?
-            if session.useThumbnailCards && desc.windowID > 0 && !desc.isMinimized {
-                if let inSession = session.sessionThumbnailsByID[desc.id] {
-                    cachedThumb = inSession
+            if session.useThumbnailCards && desc.windowID > 0 {
+                if let inSession = session.sessionThumbnailsByID[desc.id],
+                   (now - inSession.capturedAt) <= thumbnailCache.lastKnownTTL {
+                    cachedThumb = inSession.image
                 } else {
                     let key = WindowPreviewThumbnailCache.cacheKey(windowID: desc.windowID, frame: desc.frameQuartz)
-                    cachedThumb = thumbnailCache.image(forKey: key)
+                    if let liveCached = thumbnailCache.image(forKey: key, now: now) {
+                        cachedThumb = liveCached
+                    } else if desc.isMinimized {
+                        let lkKey = WindowPreviewThumbnailCache.lastKnownKey(pid: session.pid, windowID: desc.windowID)
+                        cachedThumb = thumbnailCache.lastKnownImage(forKey: lkKey, now: now)
+                    } else {
+                        cachedThumb = nil
+                    }
                 }
             } else {
                 cachedThumb = nil
@@ -2199,9 +2713,35 @@ final class WindowPreviewController {
                         canMinimize: old.canMinimize
                     )
                     if actualMinimized {
-                        self.captureTokenBox.invalidate()
-                        self.activeCaptureTask?.cancel()
-                        self.activeCaptureTask = nil
+                        // Demote any existing session snapshot to isFallback=true preserving its original capture
+                        // timestamp (never rejuvenating TTL) so captureLiveThumbnailsAsync still attempts a live
+                        // minimized capture while keeping real content visible until expiry.
+                        let ts = CFAbsoluteTimeGetCurrent()
+                        if let existingThumb = liveSession.sessionThumbnailsByID[old.id],
+                           (ts - existingThumb.capturedAt) <= self.thumbnailCache.lastKnownTTL {
+                            liveSession.sessionThumbnailsByID[old.id] = SessionThumbnail(
+                                image: existingThumb.image,
+                                capturedAt: existingThumb.capturedAt,
+                                isFallback: true
+                            )
+                            if !self.isSuspended,
+                               DockSettings.shared.showWindowPreviewsOnHover,
+                               old.windowID > 0 {
+                                let key = WindowPreviewThumbnailCache.cacheKey(windowID: old.windowID, frame: old.frameQuartz)
+                                let lkKey = WindowPreviewThumbnailCache.lastKnownKey(pid: liveSession.pid, windowID: old.windowID)
+                                self.thumbnailCache.store(
+                                    existingThumb.image,
+                                    forKey: key,
+                                    lastKnownKey: lkKey,
+                                    capturedAt: existingThumb.capturedAt,
+                                    now: ts
+                                )
+                            }
+                        } else {
+                            liveSession.sessionThumbnailsByID.removeValue(forKey: old.id)
+                        }
+                    } else {
+                        // When restoring from minimized, drop stale thumbnail so fresh live pixels are captured immediately.
                         liveSession.sessionThumbnailsByID.removeValue(forKey: old.id)
                     }
                     self.activeSession = liveSession

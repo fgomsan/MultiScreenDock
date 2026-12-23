@@ -3187,6 +3187,428 @@ func testV1121StaleProcessLivenessAndAccessibilityGuidance() {
     }
 }
 
+func testV1122PreviewDeduplicationAndMinimizedThumbnails() {
+    let primaryH: CGFloat = 1440
+    let screens: [NSRect] = [
+        NSRect(x: 0, y: 0, width: 2560, height: 1440),
+        NSRect(x: 2560, y: 0, width: 2560, height: 1440)
+    ]
+
+    // 1. Apple Mail (#14 shot2): AX subtitle ("Toutes les boîtes – 4608 messages") + CG base title ("Toutes les boîtes")
+    //    + hidden off-screen cached sheet ("Nettoyage de Mail iCloud", isOnScreen=false) must merge into ONE card!
+    let mailAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Toutes les boîtes – 4608 messages, 2 non lus", frameQuartz: CGRect(x: 120, y: 80, width: 1400, height: 900), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+    ]
+    let mailCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 2001, title: "Toutes les boîtes", frameQuartz: CGRect(x: 120, y: 80, width: 1400, height: 900), isOnScreen: true, layer: 0),
+        .init(windowID: 2002, title: "Nettoyage de Mail iCloud", frameQuartz: CGRect(x: 500, y: 200, width: 620, height: 740), isOnScreen: false, layer: 0)
+    ]
+    let mailMerged = WindowPreviewMath.mergeWindows(
+        pid: 1111,
+        appName: "Mail",
+        axWindows: mailAX,
+        cgWindows: mailCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(mailMerged.descriptors.count == 1, "Mail single open window + off-screen sheet must produce exactly 1 preview card, got \(mailMerged.descriptors.count)")
+    expect(mailMerged.descriptors.first?.windowID == 2001, "Mail card must bind live CGWindowID 2001")
+    expect(mailMerged.descriptors.first?.canClose == true, "Mail card must retain AX Close/Minimize actions")
+
+    // 2. ChatGPT (#14 shot3): AX generic app title ("ChatGPT") + CG conversation title ("Lancer le tri Google Drive")
+    //    at exact same frame must merge into ONE card preferring the specific CG title!
+    let chatAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "ChatGPT", frameQuartz: CGRect(x: 300, y: 100, width: 1200, height: 850), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+    ]
+    let chatCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 3001, title: "Lancer le tri Google Drive", frameQuartz: CGRect(x: 300, y: 100, width: 1200, height: 850), isOnScreen: true, layer: 0)
+    ]
+    let chatMerged = WindowPreviewMath.mergeWindows(
+        pid: 2222,
+        appName: "ChatGPT",
+        axWindows: chatAX,
+        cgWindows: chatCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(chatMerged.descriptors.count == 1, "ChatGPT single window must merge into 1 preview card, got \(chatMerged.descriptors.count)")
+    expect(chatMerged.descriptors.first?.windowID == 3001, "ChatGPT card must bind CGWindowID 3001")
+    expect(chatMerged.descriptors.first?.title == "Lancer le tri Google Drive",
+           "ChatGPT card must display the specific CG conversation title instead of generic app name")
+
+    // 3. Electron / Claude hidden backing clone at identical frame (onScreen=false vs onScreen=true) + hidden helpers
+    let claudeAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Claude", frameQuartz: CGRect(x: 200, y: 60, width: 1542, height: 962), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+    ]
+    let claudeCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 4001, title: "", frameQuartz: CGRect(x: 200, y: 60, width: 1542, height: 962), isOnScreen: false, layer: 0),
+        .init(windowID: 4002, title: "", frameQuartz: CGRect(x: 200, y: 60, width: 1542, height: 962), isOnScreen: true, layer: 0),
+        .init(windowID: 4003, title: "", frameQuartz: CGRect(x: 400, y: 200, width: 900, height: 700), isOnScreen: false, layer: 0)
+    ]
+    let claudeMerged = WindowPreviewMath.mergeWindows(
+        pid: 3333,
+        appName: "Claude",
+        axWindows: claudeAX,
+        cgWindows: claudeCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(claudeMerged.descriptors.count == 1, "Electron app with hidden backing clone + helpers must produce 1 card, got \(claudeMerged.descriptors.count)")
+    expect(claudeMerged.descriptors.first?.windowID == 4002,
+           "State alignment bonus must select on-screen CGWindowID 4002 over hidden clone 4001")
+
+    // 4. App with 0 AX windows + 1 hidden off-screen CG window (Obsidian) must produce 0 phantom cards!
+    let obsidianMerged = WindowPreviewMath.mergeWindows(
+        pid: 4444,
+        appName: "Obsidian",
+        axWindows: [],
+        cgWindows: [
+            .init(windowID: 5001, title: "", frameQuartz: CGRect(x: 0, y: 617, width: 500, height: 500), isOnScreen: false, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(obsidianMerged.descriptors.isEmpty, "Hidden off-screen CG window with 0 AX windows must produce 0 phantom cards")
+
+    // 5. Minimized Music / Outlook window (#14 shot1) must pair with its off-screen CGWindowID for thumbnail capture!
+    let musicAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "Musique", frameQuartz: CGRect(x: 150, y: 120, width: 1100, height: 760), isMinimized: true, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let musicCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 6001, title: "", frameQuartz: CGRect(x: 150, y: 120, width: 1100, height: 760), isOnScreen: false, layer: 0)
+    ]
+    let musicMerged = WindowPreviewMath.mergeWindows(
+        pid: 5555,
+        appName: "Musique",
+        axWindows: musicAX,
+        cgWindows: musicCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(musicMerged.descriptors.count == 1, "Minimized Music window must produce 1 card")
+    expect(musicMerged.descriptors.first?.windowID == 6001 && musicMerged.descriptors.first?.isMinimized == true,
+           "Minimized Music window must bind its exact off-screen CGWindowID 6001 for live/cached thumbnail preview")
+
+    // 6. Safety invariants (Codex v1.12.2 Round 1 P1/P2 regressions):
+    // 6a. Two identical-frame ChatGPT windows MUST remain unpaired
+    let twoChatAX: [WindowPreviewAXRawEntry] = [
+        .init(index: 0, title: "ChatGPT", frameQuartz: CGRect(x: 300, y: 100, width: 1200, height: 850), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+        .init(index: 1, title: "ChatGPT", frameQuartz: CGRect(x: 300, y: 100, width: 1200, height: 850), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+    ]
+    let twoChatCG: [WindowPreviewCGRawEntry] = [
+        .init(windowID: 7001, title: "Thread A", frameQuartz: CGRect(x: 300, y: 100, width: 1200, height: 850), isOnScreen: true, layer: 0),
+        .init(windowID: 7002, title: "Thread B", frameQuartz: CGRect(x: 300, y: 100, width: 1200, height: 850), isOnScreen: true, layer: 0)
+    ]
+    let twoChatMerged = WindowPreviewMath.mergeWindows(
+        pid: 6666,
+        appName: "ChatGPT",
+        axWindows: twoChatAX,
+        cgWindows: twoChatCG,
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(twoChatMerged.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Two generic-title windows at identical frames must remain unpaired rather than guessing Close bindings")
+
+    // 6b. Codex P1 #1: AX A="ChatGPT"@x=100 MUST pick CG A="ChatGPT"@x=1000 (exact title) over CG B="Thread B"@x=100!
+    let movedChatMerged = WindowPreviewMath.mergeWindows(
+        pid: 6667,
+        appName: "ChatGPT",
+        axWindows: [
+            .init(index: 0, title: "ChatGPT", frameQuartz: CGRect(x: 100, y: 100, width: 1200, height: 850), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7101, title: "ChatGPT", frameQuartz: CGRect(x: 1000, y: 100, width: 1200, height: 850), isOnScreen: true, layer: 0),
+            .init(windowID: 7102, title: "Thread B", frameQuartz: CGRect(x: 100, y: 100, width: 1200, height: 850), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(movedChatMerged.descriptors.first(where: { $0.canClose })?.windowID == 7101,
+           "Exact title CG A (7101) MUST beat relaxed genericAppName CG B (7102) even when CG B sits at x=100")
+
+    // 6c. Codex P1 #1b: Partial AX enumeration (axEnumerationComplete=false) must disable relaxed prefix & genericAppName matching!
+    let partialAXMerged = WindowPreviewMath.mergeWindows(
+        pid: 6668,
+        appName: "Mail",
+        axWindows: [
+            .init(index: 0, title: "Budget", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7201, title: "Budget – draft – Edited", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: false
+    )
+    expect(partialAXMerged.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Incomplete AX enumeration must disable relaxed prefix matching to prevent cross-window Close binding")
+
+    // 6d. Codex P1 #2 + Round 2 P1 #1: Off-screen exact-frame CG A (x=100) must beat same-title visible CG B
+    //     both 7pt away (x=107) AND 1pt away (x=101) without shadow classification discarding real Space windows!
+    let spaceOverlapMerged = WindowPreviewMath.mergeWindows(
+        pid: 6669,
+        appName: "Pages",
+        axWindows: [
+            .init(index: 0, title: "Report", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7301, title: "Report", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: false, layer: 0),
+            .init(windowID: 7302, title: "Report", frameQuartz: CGRect(x: 101, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(spaceOverlapMerged.descriptors.first(where: { $0.canClose })?.windowID == 7301,
+           "Exact-frame off-screen CG A (7301) must win over 1pt-offset on-screen CG B (7302) without shadow false-positive")
+
+    // 6d-bis. Codex Round 2 P1 #2: Swapped-snapshot competing prefix family (complete AX!) MUST refuse cross-binding!
+    let swappedPrefixMerged = WindowPreviewMath.mergeWindows(
+        pid: 6672,
+        appName: "Pages",
+        axWindows: [
+            .init(index: 0, title: "Budget", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Budget – draft", frameQuartz: CGRect(x: 1000, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7601, title: "Budget – 12 items", frameQuartz: CGRect(x: 1000, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0),
+            .init(windowID: 7602, title: "Budget – draft – Edited", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: true
+    )
+    expect(swappedPrefixMerged.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Competing prefix title family across swapped snapshots must refuse relaxed Close/Minimize binding even when AX is complete")
+
+    let minVsVisMerged = WindowPreviewMath.mergeWindows(
+        pid: 6670,
+        appName: "Safari",
+        axWindows: [
+            .init(index: 0, title: "Minimized Doc", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: true, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7401, title: "", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(minVsVisMerged.descriptors.first(where: { $0.isMinimized })?.windowID == 0,
+           "Minimized AX window must NEVER bind to an on-screen CG window")
+
+    // 6e. Codex P2 #5: Named hidden Electron clone (AX="Claude", hidden CG="Claude", visible CG="Conversation" at identical frame)
+    let namedCloneMerged = WindowPreviewMath.mergeWindows(
+        pid: 6671,
+        appName: "Claude",
+        axWindows: [
+            .init(index: 0, title: "Claude", frameQuartz: CGRect(x: 200, y: 60, width: 1542, height: 962), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7501, title: "Claude", frameQuartz: CGRect(x: 200, y: 60, width: 1542, height: 962), isOnScreen: false, layer: 0),
+            .init(windowID: 7502, title: "Conversation", frameQuartz: CGRect(x: 200, y: 60, width: 1542, height: 962), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH
+    )
+    expect(namedCloneMerged.descriptors.count == 1 && namedCloneMerged.descriptors.first?.windowID == 7502 && namedCloneMerged.descriptors.first?.title == "Conversation",
+           "Named hidden Electron clone (7501) at identical frame must be excluded so AX binds visible window 7502 ('Conversation') in 1 card")
+
+    // 6f. Codex Round 3 P1 #1: Unknown minimized state (isMinimizedKnown=false) must NOT bind via .oneEmpty to on-screen CG!
+    let unknownMinMerged = WindowPreviewMath.mergeWindows(
+        pid: 6673,
+        appName: "Safari",
+        axWindows: [
+            .init(index: 0, title: "Unknown State Doc", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isMinimizedKnown: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7701, title: "", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: false
+    )
+    expect(unknownMinMerged.descriptors.first(where: { $0.canClose })?.windowID == 0,
+           "AX window with unreadable minimized state (isMinimizedKnown=false) must not bind via .oneEmpty to an on-screen CG window")
+
+    // 6g. Codex Round 3 P1 #2: CG-only helper window C@2000 must NOT cause real off-Space AX A='Claude'@100 to be
+    //     classified as a hidden clone and cross-bound to on-screen untitled CG B@100!
+    let helperCloneTrapMerged = WindowPreviewMath.mergeWindows(
+        pid: 6674,
+        appName: "Claude",
+        axWindows: [
+            .init(index: 0, title: "Claude", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Report", frameQuartz: CGRect(x: 1000, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7801, title: "Claude", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: false, layer: 0),
+            .init(windowID: 7802, title: "", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0),
+            .init(windowID: 7803, title: "Helper", frameQuartz: CGRect(x: 2000, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: true
+    )
+    expect(helperCloneTrapMerged.descriptors.first(where: { $0.title == "Claude" && $0.canClose })?.windowID == 7801,
+           "CG-only helper C@2000 must not let off-screen real window A (7801) be discarded in favor of untitled CG B (7802)")
+
+    // 6h. Codex Round 4 P1 #1: Unknown minimized state with duplicate exact titles ('Report') MUST neither commit
+    //     a cross-window pair itself nor let sibling AX B steal CG A!
+    let unknownMinDupTitleMerged = WindowPreviewMath.mergeWindows(
+        pid: 6675,
+        appName: "Pages",
+        axWindows: [
+            .init(index: 0, title: "Report", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isMinimizedKnown: false, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Report", frameQuartz: CGRect(x: 102, y: 100, width: 900, height: 700), isMinimized: false, isMinimizedKnown: true, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7901, title: "Report", frameQuartz: CGRect(x: 101, y: 100, width: 900, height: 700), isOnScreen: false, layer: 0),
+            .init(windowID: 7902, title: "Report", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: false
+    )
+    expect(unknownMinDupTitleMerged.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Unknown minimized state with duplicate exact titles must block both A->B and sibling B->A cross-window matches")
+
+    // 6h-bis. Codex Round 5 P1: Moving CG 7901 to x=102 (so known AX B out-scores unknown AX A by 1000 vs 998)
+    //         MUST STILL be unconditionally vetoed by compatible unknown-state AX A regardless of geometry score!
+    let unknownMinOutscoreVeto = WindowPreviewMath.mergeWindows(
+        pid: 6677,
+        appName: "Pages",
+        axWindows: [
+            .init(index: 0, title: "Report", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isMinimizedKnown: false, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Report", frameQuartz: CGRect(x: 102, y: 100, width: 900, height: 700), isMinimized: false, isMinimizedKnown: true, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 2, title: "Invoice", frameQuartz: CGRect(x: 600, y: 100, width: 900, height: 700), isMinimized: false, isMinimizedKnown: true, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7901, title: "Report", frameQuartz: CGRect(x: 102, y: 100, width: 900, height: 700), isOnScreen: false, layer: 0),
+            .init(windowID: 7902, title: "Report", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0),
+            .init(windowID: 7903, title: "Invoice", frameQuartz: CGRect(x: 600, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: false
+    )
+    expect(unknownMinOutscoreVeto.descriptors.filter { $0.title == "Report" && $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Compatible unknown-state AX competitor must unconditionally veto sibling B->7901 even when B out-scores A")
+    expect(unknownMinOutscoreVeto.descriptors.first(where: { $0.title == "Invoice" && $0.canClose })?.windowID == 7903,
+           "Conflicting-title unrelated window ('Invoice') must still bind cleanly when another window has unknown minimized state")
+
+    // 6i. Codex Round 4 P1 #2: Two non-minimized AX windows sharing one on-screen CG frame (with an unrelated helper
+    //     at x=2000) MUST NOT satisfy clone coverage or suppress real off-Space CG A!
+    let sharedCounterpartCloneTrap = WindowPreviewMath.mergeWindows(
+        pid: 6676,
+        appName: "Claude",
+        axWindows: [
+            .init(index: 0, title: "Doc A", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Doc B", frameQuartz: CGRect(x: 101, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7911, title: "", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: false, layer: 0),
+            .init(windowID: 7912, title: "", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0),
+            .init(windowID: 7913, title: "Helper", frameQuartz: CGRect(x: 2000, y: 100, width: 900, height: 700), isOnScreen: true, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: true
+    )
+    expect(sharedCounterpartCloneTrap.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Two AX windows sharing a single on-screen CG frame must fail unique 1-to-1 clone coverage so CG A is not suppressed")
+
+    // 6j. Codex 0.180 P1 #1: Minimized AX A sharing frame with visible AX B MUST NOT claim B's identified hidden clone!
+    let minimizedCannotClaimClone = WindowPreviewMath.mergeWindows(
+        pid: 6678,
+        appName: "Claude",
+        axWindows: [
+            .init(index: 0, title: "Doc A", frameQuartz: CGRect(x: 200, y: 60, width: 1200, height: 800), isMinimized: true, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Doc B", frameQuartz: CGRect(x: 200, y: 60, width: 1200, height: 800), isMinimized: false, isFocused: true, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7921, title: "", frameQuartz: CGRect(x: 200, y: 60, width: 1200, height: 800), isOnScreen: true, layer: 0),
+            .init(windowID: 7922, title: "", frameQuartz: CGRect(x: 200, y: 60, width: 1200, height: 800), isOnScreen: false, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: true
+    )
+    expect(minimizedCannotClaimClone.descriptors.first(where: { $0.title == "Doc B" })?.windowID == 7921,
+           "Visible AX B must still bind its own on-screen CG 7921")
+    expect(minimizedCannotClaimClone.descriptors.first(where: { $0.title == "Doc A" && $0.isMinimized })?.windowID == 0,
+           "Minimized AX A sharing frame with visible AX B must NEVER claim B's identified hidden clone 7922")
+
+    // 6k. Codex 0.180 P1 #2: Minimized AX A ('Budget') MUST be vetoed from prefix-matching off-Space non-minimized
+    //     AX B's CG ('Budget – draft – Edited') even though A and B have different isMinimized states!
+    let mixedMinimizedOffSpacePrefixVeto = WindowPreviewMath.mergeWindows(
+        pid: 6679,
+        appName: "Pages",
+        axWindows: [
+            .init(index: 0, title: "Budget", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isMinimized: true, isFocused: false, canClose: true, canMinimize: true),
+            .init(index: 1, title: "Budget – draft", frameQuartz: CGRect(x: 1000, y: 100, width: 900, height: 700), isMinimized: false, isFocused: false, canClose: true, canMinimize: true)
+        ],
+        cgWindows: [
+            .init(windowID: 7931, title: "Budget – draft – Edited", frameQuartz: CGRect(x: 100, y: 100, width: 900, height: 700), isOnScreen: false, layer: 0)
+        ],
+        screenFramesAppKit: screens,
+        primaryScreenHeight: primaryH,
+        axEnumerationComplete: true
+    )
+    expect(mixedMinimizedOffSpacePrefixVeto.descriptors.filter { $0.canClose && $0.windowID > 0 }.isEmpty,
+           "Non-minimized off-Space AX B ('Budget – draft') must veto minimized AX A ('Budget') from prefix-binding CG 7931")
+
+    // 7. Memory-safe blank vs real CGImage detection & timestamp-preserving last-known cache
+    func makeTestCGImage(r: UInt8, g: UInt8, b: UInt8, a: UInt8) -> CGImage {
+        let w = 32, h = 32
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            bytes[i] = r; bytes[i + 1] = g; bytes[i + 2] = b; bytes[i + 3] = a
+        }
+        return bytes.withUnsafeMutableBytes { rawBuf -> CGImage in
+            let ctx = CGContext(
+                data: rawBuf.baseAddress!,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            return ctx.makeImage()!
+        }
+    }
+    expect(!WindowPreviewMath.isUsefulThumbnailImage(makeTestCGImage(r: 0, g: 0, b: 0, a: 0)),
+           "Fully transparent captured frame must be rejected as blank")
+    expect(!WindowPreviewMath.isUsefulThumbnailImage(makeTestCGImage(r: 0, g: 0, b: 0, a: 255)),
+           "Solid pure-black dummy frame must be rejected as blank for minimized targets")
+    expect(WindowPreviewMath.isUsefulThumbnailImage(makeTestCGImage(r: 42, g: 48, b: 60, a: 255)),
+           "Real dark-mode UI frame must be accepted as a useful thumbnail")
+
+    let lkCache = WindowPreviewThumbnailCache(ttl: 1.5, lastKnownTTL: 300.0, maxEntries: 8)
+    let ep0 = lkCache.currentEpoch()
+    let dummyImg = NSImage(size: NSSize(width: 100, height: 60))
+    let liveKey = WindowPreviewThumbnailCache.cacheKey(windowID: 6001, frame: CGRect(x: 0, y: 0, width: 1100, height: 760))
+    let lkKey = WindowPreviewThumbnailCache.lastKnownKey(pid: 5555, windowID: 6001)
+    let otherPIDKey = WindowPreviewThumbnailCache.lastKnownKey(pid: 9999, windowID: 6001)
+    expect(lkCache.store(dummyImg, forKey: liveKey, lastKnownKey: lkKey, expectedEpoch: ep0, capturedAt: 1000.0, now: 1000.0),
+           "Cache store with matching epoch must succeed")
+    expect(lkCache.image(forKey: liveKey, now: 1005.0) == nil,
+           "Live 1.5s TTL entry must expire after 5s")
+    expect(lkCache.lastKnownEntry(forKey: lkKey, now: 1005.0)?.capturedAt == 1000.0,
+           "Minimized last-known volatile RAM entry must preserve its original capture timestamp")
+    // Re-storing an older snapshot on minimize must NOT rejuvenate its timestamp past lastKnownTTL!
+    expect(lkCache.store(dummyImg, forKey: liveKey, lastKnownKey: lkKey, expectedEpoch: ep0, capturedAt: 1000.0, now: 1200.0),
+           "Re-storing valid un-expired snapshot preserves original timestamp in lastKnownEntries")
+    expect(lkCache.image(forKey: liveKey, now: 1200.0) == nil,
+           "200s-old snapshot must NOT be promoted back into the 1.5s live cache")
+    expect(lkCache.lastKnownImage(forKey: lkKey, now: 1301.0) == nil,
+           "Re-stored snapshot must still expire strictly at original capturedAt + lastKnownTTL (1300s)")
+    expect(lkCache.lastKnownImage(forKey: otherPIDKey, now: 1005.0) == nil,
+           "Last-known key must be isolated per PID to prevent cross-app CGWindowID reuse leaks")
+    lkCache.clear()
+    expect(!lkCache.store(dummyImg, forKey: liveKey, lastKnownKey: lkKey, expectedEpoch: ep0, capturedAt: 1000.0, now: 1000.0),
+           "Stale epoch store after clear() must be rejected for both live and last-known caches")
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -3220,6 +3642,7 @@ struct TestRunner {
         testV1110DynamicListSizingInternalDropValidationAndSettings()
         testV1120WindowPreviewsMatchingLayoutCorridorCacheAndSettings()
         testV1121StaleProcessLivenessAndAccessibilityGuidance()
+        testV1122PreviewDeduplicationAndMinimizedThumbnails()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

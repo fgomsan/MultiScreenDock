@@ -14,7 +14,13 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.12.1
+## What's New in v1.12.2
+
+- **Single-Window Preview Deduplication & Phantom Sheet Filtering ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Direct / Homebrew):** Eliminates duplicate preview cards on apps whose Accessibility and WindowServer titles diverge (e.g., Apple Mail unread-count suffixes `"Inbox – 4608 messages"` vs. `"Inbox"`, or ChatGPT's generic `"ChatGPT"` vs. conversation titles — preferring the specific document/conversation title), filters verified hidden Electron/SwiftUI off-screen backing clones at identical frames, and stops closed/cached off-screen sheets (e.g., Mail cleanup dialogs, Safari/Obsidian scratch windows) from appearing as extra phantom previews — all under strict mutual-unique-best AX↔CG matching with zero cross-window action mismatches.
+- **Real Content Thumbnails for Minimized Windows ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Direct / Homebrew):** Minimized windows (such as Apple Music, Mail, or Outlook) now attempt live `ScreenCaptureKit` capture (`macOS 14+`) with blank/pure-black dummy-frame filtering, plus a PID-scoped, epoch-guarded volatile-RAM last-known thumbnail fallback (`5 min` strict non-rejuvenating TTL, purged immediately on sleep or feature toggle) so minimized windows show their real content instead of only an app logo.
+- **3,032 Automated CI Assertions:** Expanded test coverage across Mail/ChatGPT/Electron deduplication, hidden clone detection, mixed Space/minimized competition vetoes, unknown-state AX safeguards, memory-safe `CGContext` pixel analysis, and timestamp-preserving volatile thumbnail caches.
+
+### Previous: v1.12.1
 
 - **Stale / Ghost App Icon Pruning (`Wine`, CLI & Non-AppKit Processes · [#15](https://github.com/fgomsan/MultiScreenDock/issues/15)):** Validates running apps against live macOS kernel process state (`sysctl` `KERN_PROC_PID` + sandbox-safe `kill(pid, 0)` fallback) to prune dead PIDs (`ESRCH`), POSIX zombies (`SZOMB`), and reused PIDs even when LaunchServices retains a stale `NSRunningApplication` entry, and adds lightweight `0.8 s` live running-app reconciliation so `alwaysVisible` Docks immediately clear apps that exit via `SIGKILL` or change activation policy dynamically.
 - **Guided & Auto-Activating Accessibility Toggle ([#15](https://github.com/fgomsan/MultiScreenDock/issues/15) · Direct / Homebrew):** Clicking **Show Notification Badges** (or any Accessibility-gated toggle) without Accessibility trust now shows a clear localized dialog (all 8 languages) with a direct **Open Accessibility Settings** button — including guidance to re-toggle after updates — and automatically ticks ON and loads badges within `0.8 s` once granted, without restarting MultiScreenDock.
@@ -93,7 +99,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.12.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.1/MultiScreenDock-v1.12.1-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.12.2-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.2/MultiScreenDock-v1.12.2-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -237,7 +243,11 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.12.1:**
+**Novedades en v1.12.2:**
+- **Eliminación de vistas previas duplicadas y ventanas fantasma ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Directa/Homebrew):** Unifica correctamente apps cuyos títulos difieren entre Accesibilidad y WindowServer (p. ej., sufijos de no leídos en Apple Mail o título genérico en ChatGPT, mostrando el título específico de la conversación), descarta clones ocultos off-screen de Electron/SwiftUI en el mismo frame y filtra paneles cerrados o en caché (Mail, Safari, Obsidian) bajo emparejamiento estricto mutuo AX↔CG.
+- **Miniaturas reales de contenido en ventanas minimizadas ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Directa/Homebrew):** Las ventanas minimizadas (como Música, Mail u Outlook) ahora capturan miniatura en vivo vía `ScreenCaptureKit` (`macOS 14+`, filtrando fotogramas vacíos/negros) y utilizan una caché volátil en RAM del último fotograma conocido (aislada por PID, TTL estricto de `5 min`, purgada al reposar o desactivar la opción) en lugar de mostrar solo el icono de la app (**`3.032` aserciones automáticas en CI**).
+
+**Novedades previas en v1.12.1:**
 - **Eliminación automática de iconos fantasma (`Wine`, binarios CLI · [#15](https://github.com/fgomsan/MultiScreenDock/issues/15)):** Verifica el estado real en el kernel (`sysctl` `KERN_PROC_PID` + fallback seguro en sandbox) para descartar PIDs muertos, zombies (`SZOMB`) o reutilizados y reconcilia los procesos activos cada `0,8 s` incluso en modo *Siempre visible*.
 - **Guía clara y autoactivación de Accesibilidad ([#15](https://github.com/fgomsan/MultiScreenDock/issues/15)):** Al pulsar *Mostrar badges de notificación* sin permiso de Accesibilidad ahora muestra un diálogo claro en los 8 idiomas con botón directo a **Ajustes de Accesibilidad** y activa la casilla automáticamente en cuanto se concede, sin reiniciar la app (**`2.994` aserciones automáticas en CI**).
 
@@ -253,7 +263,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.12.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.1/MultiScreenDock-v1.12.1-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.12.2-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.2/MultiScreenDock-v1.12.2-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, y la app nunca registra pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en memoria y purgadas al instante). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

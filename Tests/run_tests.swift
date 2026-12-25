@@ -4040,8 +4040,699 @@ func testV1130AppSpecificRightClickContextMenu() {
            "Multi-character cmdChar must be rejected cleanly")
 }
 
+// MARK: - 33. v1.14.0 Opening Bounce Animation & Appearance Setting (Issue #16)
+
+@MainActor
+func testV1140OpeningBounceAnimationAndSettings() {
+    // 1. Axis, sign, amplitude scaling/clamping, and Reduce Motion / disabled overrides
+    let bottom36 = DockLaunchBounceMath.bounceSpec(edge: .bottom, iconSize: 36, isEnabled: true, reduceMotion: false)
+    expect(bottom36 != nil && bottom36?.keyPath == "transform.translation.y" && bottom36?.amplitude == 16.0 && bottom36?.signedPeak == 16.0,
+           "Bottom 36 pt Dock must bounce upward (+16 pt) along transform.translation.y")
+
+    let left48 = DockLaunchBounceMath.bounceSpec(edge: .left, iconSize: 48, isEnabled: true, reduceMotion: false)
+    expect(left48 != nil && left48?.keyPath == "transform.translation.x" && left48?.amplitude == 21.0 && left48?.signedPeak == 21.0,
+           "Left 48 pt Dock must bounce inward (+21 pt) along transform.translation.x")
+
+    let right64 = DockLaunchBounceMath.bounceSpec(edge: .right, iconSize: 64, isEnabled: true, reduceMotion: false)
+    expect(right64 != nil && right64?.keyPath == "transform.translation.x" && right64?.amplitude == 24.0 && right64?.signedPeak == -24.0,
+           "Right 64 pt Dock must clamp amplitude at 24 pt and bounce inward (-24 pt)")
+
+    let small20 = DockLaunchBounceMath.bounceSpec(edge: .bottom, iconSize: 20, isEnabled: true, reduceMotion: false)
+    expect(small20?.amplitude == 14.0,
+           "Small 20 pt Dock must clamp bounce amplitude to minimum 14 pt")
+
+    expect(DockLaunchBounceMath.bounceSpec(edge: .bottom, iconSize: 36, isEnabled: false, reduceMotion: false) == nil,
+           "Disabled animateOpeningApplications must yield nil BounceSpec")
+    expect(DockLaunchBounceMath.bounceSpec(edge: .bottom, iconSize: 36, isEnabled: true, reduceMotion: true) == nil,
+           "macOS Reduce Motion must disable launch bounce")
+    expect(DockLaunchBounceMath.bounceSpec(edge: .bottom, iconSize: 0, isEnabled: true, reduceMotion: false) == nil,
+           "Non-positive icon size must yield nil BounceSpec")
+
+    // 2. Keyframe geometry invariants & multi-monitor phase sync (Codex P3-02)
+    if let spec = bottom36 {
+        expect(spec.values.first == 0.0 && spec.values.last == 0.0,
+               "Bounce keyframes must begin and end at rest 0.0")
+        expect(spec.values.allSatisfy { $0 >= 0.0 },
+               "Bottom bounce values must never undershoot below 0.0")
+        expect(spec.keyTimes.first == 0.0 && spec.keyTimes.last == 1.0 && spec.keyTimes.count == spec.values.count,
+               "Bounce keyTimes must match values count and span [0.0, 1.0]")
+        let isStrictlyIncreasing = zip(spec.keyTimes, spec.keyTimes.dropFirst()).allSatisfy { $0 < $1 }
+        expect(isStrictlyIncreasing,
+               "Bounce keyTimes must be strictly increasing")
+        let kf = DockLaunchBounceMath.makeKeyframeAnimation(spec: spec, startedAtMonotonic: 100.0, now: 100.286)
+        expect(kf.keyPath == "transform.translation.y"
+               && kf.calculationMode == .linear
+               && (kf.timingFunctions?.count == spec.values.count - 1)
+               && abs(kf.timeOffset - 0.286) < 0.001
+               && kf.isRemovedOnCompletion
+               && kf.fillMode == .removed,
+               "CAKeyframeAnimation must use linear mode, Bezier timing functions, synchronized timeOffset, and non-sticky removal")
+    }
+    expect(abs(DockLaunchBounceMath.phaseTimeOffset(startedAtMonotonic: 10.0, now: 10.0 + 0.84 * 2.0 + 0.30, cycleDuration: 0.84) - 0.30) < 0.001,
+           "phaseTimeOffset must wrap cleanly modulo cycleDuration for displays revealed mid-launch (Codex P3-02)")
+    expect(DockLaunchBounceMath.phaseTimeOffset(startedAtMonotonic: 10.0, now: 9.5, cycleDuration: 0.84) == 0,
+           "phaseTimeOffset must clamp non-positive elapsed time to 0")
+    if let rSpec = right64 {
+        expect(rSpec.values.allSatisfy { $0 <= 0.0 },
+               "Right-edge bounce values must stay <= 0.0 (never clip into right screen edge)")
+    }
+    let settle = DockLaunchBounceMath.makeSettleAnimation(keyPath: "transform.translation.y", fromOffset: 12.0)
+    expect(settle.keyPath == "transform.translation.y" && settle.isRemovedOnCompletion && settle.fillMode == .removed,
+           "Settle animation must animate cleanly back to 0.0 and remove on completion")
+
+    // 3. Eligibility rules (shouldStartLaunchBounce & shouldRunTapClickBounce)
+    let safariKind: DockItemKind = .application(bundleID: "com.apple.Safari", url: URL(fileURLWithPath: "/Applications/Safari.app"))
+    let folderKind: DockItemKind = .directoryOrFile(url: URL(fileURLWithPath: "/Users/test/Downloads"), isDirectory: true, stackConfig: nil)
+    expect(DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: false, modifiers: [], isEnabled: true, reduceMotion: false),
+           "Clicking a non-running app with setting enabled must start launch bounce")
+    expect(DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: false, modifiers: [.option], isEnabled: true, reduceMotion: false),
+           "Option-clicking a non-running app still launches it and must start launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: false, modifiers: [.command], isEnabled: true, reduceMotion: false),
+           "Command-clicking a non-running app (Reveal in Finder) must NOT start launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: false, modifiers: [.control], isEnabled: true, reduceMotion: false),
+           "Control-clicking a non-running app must NOT start launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: true, modifiers: [], isEnabled: true, reduceMotion: false),
+           "Clicking an already-running app must NOT start multi-hop launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: .finder, isAlreadyRunning: false, modifiers: [], isEnabled: true, reduceMotion: false),
+           "Finder tile must not trigger multi-hop launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: folderKind, isAlreadyRunning: false, modifiers: [], isEnabled: true, reduceMotion: false),
+           "Folder stack tile must not trigger launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: .trash(isFull: true), isAlreadyRunning: false, modifiers: [], isEnabled: true, reduceMotion: false),
+           "Trash tile must not trigger launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: false, modifiers: [], isEnabled: false, reduceMotion: false),
+           "Setting disabled must suppress launch bounce")
+    expect(!DockLaunchBounceMath.shouldStartLaunchBounce(kind: safariKind, isAlreadyRunning: false, modifiers: [], isEnabled: true, reduceMotion: true),
+           "Reduce Motion must suppress launch bounce")
+
+    expect(!DockLaunchBounceMath.shouldRunTapClickBounce(willStartLaunchBounce: true, isNonRunningAppLaunch: true, isAnimateOpeningEnabled: true, reduceMotion: false),
+           "Tap clickBounce must be suppressed when launchBounce starts so animations never collide")
+    expect(!DockLaunchBounceMath.shouldRunTapClickBounce(willStartLaunchBounce: false, isNonRunningAppLaunch: true, isAnimateOpeningEnabled: false, reduceMotion: false),
+           "Disabled opening animation must keep non-running app launch clicks completely still")
+    expect(!DockLaunchBounceMath.shouldRunTapClickBounce(willStartLaunchBounce: false, isNonRunningAppLaunch: false, isAnimateOpeningEnabled: true, reduceMotion: true),
+           "Reduce Motion must suppress tap clickBounce too")
+    expect(DockLaunchBounceMath.shouldRunTapClickBounce(willStartLaunchBounce: false, isNonRunningAppLaunch: false, isAnimateOpeningEnabled: false, reduceMotion: false),
+           "Already-running apps / folders / Trash keep crisp tap feedback when Reduce Motion is off")
+
+    // 4. Headroom math, settle preservation during 40 ms refreshAll (Codex P2-01), full icon+badge bounds sweep (all 3 edges, step 1 pt), & drag freeze (Codex P1-01)
+    expect(DockLaunchBounceMath.canMutatePanelGeometry(isDragDestinationActive: false, isFolderStackDraggingFile: false),
+           "Panel geometry mutation allowed when no drag session is active")
+    expect(!DockLaunchBounceMath.canMutatePanelGeometry(isDragDestinationActive: true, isFolderStackDraggingFile: false),
+           "Panel geometry & bounce layers must stay frozen during Finder CoreDrag (Codex P1-01)")
+    expect(!DockLaunchBounceMath.canMutatePanelGeometry(isDragDestinationActive: false, isFolderStackDraggingFile: true),
+           "Panel geometry & bounce layers must stay frozen during FolderStack outgoing drag (Codex P1-01)")
+    let dragPanelRect = NSRect(x: 500, y: 0, width: 300, height: 60)
+    expect(DockLaunchBounceMath.shouldKeepDragFreezeAlive(pressedMouseButtons: 1, pointerInScreen: NSPoint(x: 650, y: 30), panelFrame: dragPanelRect),
+           "Holding mouse button while slowly crossing separator must keep CoreDrag freeze alive (Codex P1-01)")
+    expect(!DockLaunchBounceMath.shouldKeepDragFreezeAlive(pressedMouseButtons: 0, pointerInScreen: NSPoint(x: 650, y: 30), panelFrame: dragPanelRect),
+           "Releasing mouse button must end CoreDrag freeze promptly")
+    expect(!DockLaunchBounceMath.shouldKeepDragFreezeAlive(pressedMouseButtons: 1, pointerInScreen: NSPoint(x: 650, y: 200), panelFrame: dragPanelRect),
+           "Dragging far outside Dock neighborhood must release CoreDrag freeze")
+
+    // Live DockBarPanel structural freeze test during CoreDrag: opening an extra app mid-drag must NOT mutate
+    // currentItems, currentBarSize, or window frame until endDragDestinationAndResync() runs (Codex P1-01).
+    if let testScreen = NSScreen.main ?? NSScreen.screens.first {
+        let dragPanel = DockBarPanel(screen: testScreen)
+        defer { dragPanel.tearDown(); dragPanel.close() }
+        let testIcon = NSImage(size: NSSize(width: 32, height: 32))
+        let baseItems: [DockItem] = [
+            DockItem(id: "finder", label: "Finder", kind: .finder, icon: testIcon, isRunning: true, isFrontmost: false),
+            DockItem(id: "pinned-safari-0", label: "Safari", kind: .application(bundleID: "com.apple.Safari", url: URL(fileURLWithPath: "/Applications/Safari.app")), icon: testIcon, isRunning: false, isFrontmost: false),
+            DockItem(id: "sep-others", label: "", kind: .separator, icon: NSImage(), isRunning: false, isFrontmost: false),
+            DockItem(id: "other-downloads", label: "Downloads", kind: .directoryOrFile(url: URL(fileURLWithPath: "/tmp"), isDirectory: true), icon: testIcon, isRunning: false, isFrontmost: false),
+            DockItem(id: "trash", label: "Trash", kind: .trash(isFull: false), icon: testIcon, isRunning: false, isFrontmost: false)
+        ]
+        dragPanel.updateContentAndGeometry(items: baseItems, on: testScreen, forceLayout: true)
+        let preDragBarSize = dragPanel.currentBarSize
+        let preDragWindowFrame = dragPanel.frame
+        let preDragItemCount = dragPanel.currentItems.count
+
+        // Enter Finder drag session and deliver a structural refresh adding an unpinned running app
+        dragPanel.beginDragDestination(at: NSPoint(x: 20, y: 20))
+        var expandedItems = baseItems
+        expandedItems.insert(
+            DockItem(id: "running-999-extra", label: "ExtraApp", kind: .application(bundleID: "com.example.extra", url: URL(fileURLWithPath: "/Applications/Extra.app")), icon: testIcon, isRunning: true, isFrontmost: true, runningAppPID: 999),
+            at: 2
+        )
+        dragPanel.updateContentAndGeometry(items: expandedItems, on: testScreen, forceLayout: false)
+        expect(dragPanel.currentItems.count == preDragItemCount
+               && dragPanel.currentBarSize == preDragBarSize
+               && dragPanel.frame == preDragWindowFrame,
+               "updateContentAndGeometry during active CoreDrag must freeze items, barSize, and window frame (Codex P1-01)")
+
+        // End drag session -> deferred structural update reconciles cleanly
+        dragPanel.endDragDestinationAndResync()
+        expect(dragPanel.currentItems.count == expandedItems.count && dragPanel.currentBarSize.width > preDragBarSize.width,
+               "Ending CoreDrag must replay the deferred structural update cleanly (Codex P1-01)")
+
+        // Codex P2-R3-03: Deferred structural update during drag must SURVIVE AutoHide conceal() and be replayed on next reveal()!
+        var thirdItems = expandedItems
+        thirdItems.insert(
+            DockItem(id: "running-1000-second", label: "SecondApp", kind: .application(bundleID: "com.example.second", url: URL(fileURLWithPath: "/Applications/Second.app")), icon: testIcon, isRunning: true, isFrontmost: false, runningAppPID: 1000),
+            at: 3
+        )
+        dragPanel.reveal(animated: false, on: testScreen)
+        dragPanel.beginDragDestination(at: NSPoint(x: 20, y: 20))
+        expect(dragPanel.hasActivePopup,
+               "Active drag destination must also report hasActivePopup==true so AutoHide never conceals mid-drag (Codex P2-R3-03)")
+        dragPanel.updateContentAndGeometry(items: thirdItems, on: testScreen, forceLayout: false)
+        expect(dragPanel.currentItems.count == expandedItems.count,
+               "Third structural update must remain deferred while drag is active")
+        // Simulate external conceal (e.g. multi-monitor FolderStack drag from another screen while this panel conceals)
+        dragPanel.conceal(animated: false)
+        // Next reveal() must consume the preserved deferred update instead of showing stale items!
+        dragPanel.reveal(animated: false, on: testScreen)
+        expect(dragPanel.currentItems.count == thirdItems.count,
+               "Deferred structural update must survive conceal() and replay on next reveal() (Codex P2-R3-03)")
+        dragPanel.conceal(animated: false)
+
+        // Codex P2-04 & P3-05: verify DockTileView cancels all 3 keys (clickBounce, launchBounce, launchBounceSettle)
+        // on BOTH icon AND badge layers when Reduce Motion activates, while preserving clickBounce when only
+        // animateOpeningApplications is disabled.
+        let sampleTile = DockTileView(item: baseItems[1], iconSize: 36)
+        let dummyClick = CABasicAnimation(keyPath: "transform.translation.y")
+        dummyClick.fromValue = 0.0
+        dummyClick.toValue = 7.0
+        dummyClick.duration = 0.5
+        let dummyLaunch = DockLaunchBounceMath.makeKeyframeAnimation(spec: bottom36!)
+        let dummySettle = DockLaunchBounceMath.makeSettleAnimation(keyPath: "transform.translation.y", fromOffset: 10.0)
+        sampleTile.installBounceAnimationForTesting(dummyClick, forKey: "clickBounce")
+        sampleTile.installBounceAnimationForTesting(dummyLaunch, forKey: "launchBounce")
+        sampleTile.installBounceAnimationForTesting(dummySettle, forKey: "launchBounceSettle")
+        sampleTile.cancelLaunchBounceAnimationsImmediately()
+        let afterDisableClick = sampleTile.hasBounceAnimation(forKey: "clickBounce")
+        let afterDisableLaunch = sampleTile.hasBounceAnimation(forKey: "launchBounce")
+        let afterDisableSettle = sampleTile.hasBounceAnimation(forKey: "launchBounceSettle")
+        expect(!afterDisableLaunch.icon && !afterDisableLaunch.badge
+               && !afterDisableSettle.icon && !afterDisableSettle.badge
+               && afterDisableClick.icon && afterDisableClick.badge,
+               "Disabling opening animation must cancel launchBounce & launchBounceSettle on icon+badge while keeping clickBounce (Codex P3-05)")
+
+        // Fresh tile with ALL 3 keys active on BOTH icon and badge -> cancelAllBounceAnimationsImmediately removes all 6!
+        let reduceTile = DockTileView(item: baseItems[1], iconSize: 36)
+        reduceTile.installBounceAnimationForTesting(dummyClick, forKey: "clickBounce")
+        reduceTile.installBounceAnimationForTesting(dummyLaunch, forKey: "launchBounce")
+        reduceTile.installBounceAnimationForTesting(dummySettle, forKey: "launchBounceSettle")
+        reduceTile.cancelAllBounceAnimationsImmediately()
+        let rClick = reduceTile.hasBounceAnimation(forKey: "clickBounce")
+        let rLaunch = reduceTile.hasBounceAnimation(forKey: "launchBounce")
+        let rSettle = reduceTile.hasBounceAnimation(forKey: "launchBounceSettle")
+        expect(!rClick.icon && !rClick.badge && !rLaunch.icon && !rLaunch.badge && !rSettle.icon && !rSettle.badge,
+               "Reduce Motion immediate cancellation must remove ALL 3 keys (clickBounce, launchBounce, launchBounceSettle) on icon and badge (Codex P2-04)")
+    }
+
+    let resDuringActive = DockLaunchBounceMath.resolveHeadroom(activeBounceMaxAmplitude: 24, remainingSettleDuration: 0, remainingSettleAmplitude: 0, reduceMotion: false)
+    expect(resDuringActive.shouldExpand && resDuringActive.amplitude == 24 && resDuringActive.collapseAfterSeconds == nil,
+           "Active bounce must keep headroom expanded without scheduling collapse")
+    // Simulates didLaunch at t=0ms followed by debounced refreshAll() at t=40ms (130 ms settle still remaining!)
+    let resAt40msSettle = DockLaunchBounceMath.resolveHeadroom(activeBounceMaxAmplitude: 0, remainingSettleDuration: 0.130, remainingSettleAmplitude: 24, reduceMotion: false)
+    expect(resAt40msSettle.shouldExpand && resAt40msSettle.amplitude == 24 && resAt40msSettle.collapseAfterSeconds == 0.130,
+           "Debounced refreshAll() at t=40ms must preserve full settle headroom until landing completes (Codex P2-01)")
+    let resAfterSettleDone = DockLaunchBounceMath.resolveHeadroom(activeBounceMaxAmplitude: 0, remainingSettleDuration: 0, remainingSettleAmplitude: 0, reduceMotion: false)
+    expect(!resAfterSettleDone.shouldExpand && resAfterSettleDone.amplitude == 0,
+           "Headroom must collapse cleanly once settle finishes")
+    let resReduceMotionMidSettle = DockLaunchBounceMath.resolveHeadroom(activeBounceMaxAmplitude: 0, remainingSettleDuration: 0.10, remainingSettleAmplitude: 24, reduceMotion: true)
+    expect(!resReduceMotionMidSettle.shouldExpand && resReduceMotionMidSettle.amplitude == 0,
+           "Enabling Reduce Motion mid-settle must cancel headroom expansion immediately (Codex P3-01)")
+
+    expect(DockLaunchBounceMath.effectiveTopHeadroom(idleTopHeadroom: 3, waveTopHeadroom: 40, isWaveExpanded: false, isLaunchBounceActive: false, bounceAmplitude: 0) == 3,
+           "Idle Dock without wave or bounce must preserve tight 3 pt headroom (Issue #9)")
+    expect(DockLaunchBounceMath.effectiveTopHeadroom(idleTopHeadroom: 3, waveTopHeadroom: 40, isWaveExpanded: true, isLaunchBounceActive: false, bounceAmplitude: 0) == 40,
+           "Wave-only Dock must preserve exact 40 pt headroom")
+    let bounceOnlyHeadroom = DockLaunchBounceMath.effectiveTopHeadroom(idleTopHeadroom: 3, waveTopHeadroom: 40, isWaveExpanded: false, isLaunchBounceActive: true, bounceAmplitude: 24)
+    expect(bounceOnlyHeadroom == 30,
+           "Bounce-only Dock must expand top headroom to amp+6 (30 pt) so icon apex & badge never clip")
+    let waveAndBounceHeadroom = DockLaunchBounceMath.effectiveTopHeadroom(idleTopHeadroom: 3, waveTopHeadroom: 40, isWaveExpanded: true, isLaunchBounceActive: true, bounceAmplitude: 24)
+    expect(waveAndBounceHeadroom == 64,
+           "Simultaneous hover wave + launch bounce must stack headroom (64 pt) for zero clipping")
+
+    // Sweep EVERY integer baseIconSize (14...80) across Bottom, Left, Right with and without max 1.42x wave magnification:
+    // verify BOTH the bouncing icon apex AND its actual orientation-specific notification badge stay strictly inside [0, crossThickness] (0.0 pt clip!)
+    var allBoundsUnclipped = true
+    for baseSizeInt in 14...80 {
+        let baseSize = CGFloat(baseSizeInt)
+        let amp = DockLaunchBounceMath.bounceAmplitude(iconSize: baseSize, isEnabled: true, reduceMotion: false)
+        let barH = baseSize + 16.0
+        for waveOn in [false, true] {
+            let magIcon = waveOn ? min(76.0, baseSize * 1.42) : baseSize
+            let liftY: CGFloat = waveOn ? 3.5 : 0.0
+            let hr = DockLaunchBounceMath.effectiveTopHeadroom(
+                idleTopHeadroom: 3,
+                waveTopHeadroom: 40,
+                isWaveExpanded: waveOn,
+                isLaunchBounceActive: true,
+                bounceAmplitude: amp
+            )
+            let crossThickness = barH + hr
+            let slotW = magIcon + 5.0
+            // Bottom edge: tile.y=1, icon=(pad, 9+liftY, magIcon, magIcon), bounce +amp along Y
+            let bottomIconFrame = NSRect(x: 2.5, y: 9.0 + liftY, width: magIcon, height: magIcon)
+            let bottomBadge = DockBadgeLayoutMath.badgeLayout(forIconFrame: bottomIconFrame, badgeText: "99+").frame
+            if 1.0 + bottomIconFrame.maxY + amp > crossThickness || 1.0 + bottomBadge.maxY + amp > crossThickness {
+                allBoundsUnclipped = false
+            }
+            // Left edge: tile.x=1, icon=(9+liftY, pad, magIcon, magIcon), bounce +amp along X
+            let leftIconFrame = NSRect(x: 9.0 + liftY, y: (slotW - magIcon) / 2.0, width: magIcon, height: magIcon)
+            let leftBadge = DockBadgeLayoutMath.badgeLayout(forIconFrame: leftIconFrame, badgeText: "99+").frame
+            if 1.0 + leftIconFrame.maxX + amp > crossThickness || 1.0 + leftBadge.maxX + amp > crossThickness {
+                allBoundsUnclipped = false
+            }
+            // Right edge: rightBarMaxX=hr+barH, tileW=magIcon+liftY+14, tileMinX=rightBarMaxX-1-tileW, icon=(5, pad, magIcon, magIcon), bounce -amp along X
+            let rightTileMinX = (hr + barH) - 1.0 - (magIcon + liftY + 14.0)
+            let rightIconFrame = NSRect(x: 5.0, y: (slotW - magIcon) / 2.0, width: magIcon, height: magIcon)
+            let rightBadge = DockBadgeLayoutMath.badgeLayout(forIconFrame: rightIconFrame, badgeText: "99+").frame
+            if rightTileMinX + rightIconFrame.minX - amp < 0 || rightTileMinX + rightBadge.minX - amp < 0 {
+                allBoundsUnclipped = false
+            }
+        }
+    }
+    expect(allBoundsUnclipped,
+           "Across every integer size 14..80 pt, all 3 edges (Bottom/Left/Right), and wave ON/OFF, icon apex & orientation-specific badge must never clip (Codex P2-01)")
+
+    let screenRect = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+    let barSz = NSSize(width: 520, height: 64)
+    let margin: CGFloat = 6
+    for edge in [DockScreenEdge.bottom, .left, .right] {
+        let idleWin = DockLayoutMath.panelWindowFrame(screenFrame: screenRect, barSize: barSz, edge: edge, margin: margin, topHeadroom: 3, sideHeadroom: 4)
+        let bounceWin = DockLayoutMath.panelWindowFrame(screenFrame: screenRect, barSize: barSz, edge: edge, margin: margin, topHeadroom: bounceOnlyHeadroom, sideHeadroom: 4)
+        switch edge {
+        case .bottom:
+            expect(idleWin.minY + margin == bounceWin.minY + margin && idleWin.minX == bounceWin.minX,
+                   "Bottom Dock capsule anchor must stay invariant (0.0 pt jump) during bounce headroom expansion")
+        case .left:
+            expect(idleWin.minX + margin == bounceWin.minX + margin && idleWin.minY == bounceWin.minY,
+                   "Left Dock capsule anchor must stay invariant (0.0 pt jump) during bounce headroom expansion")
+        case .right:
+            expect(idleWin.minX + 3 == bounceWin.minX + bounceOnlyHeadroom && idleWin.minY == bounceWin.minY,
+                   "Right Dock capsule anchor must stay invariant (0.0 pt jump) during bounce headroom expansion")
+        }
+    }
+
+    // 5. Presentation-translated hit-testing at bounce apex vs Issue #9 transparent headroom click-through (Codex P2-03)
+    // Left Dock, 56 pt icon, capsule x=0..72, rest icon x=10..66, bounce +24 pt -> presented icon x=34..90
+    let leftBarFrame = NSRect(x: 0, y: 100, width: 72, height: 400)
+    let restIconRect = NSRect(x: 10, y: 260, width: 56, height: 56)
+    let apexPresentedRect = DockLaunchBounceMath.presentationTranslatedRect(
+        baseRect: restIconRect,
+        translationX: 24,
+        translationY: 0,
+        maxAmplitude: 24
+    )
+    expect(apexPresentedRect == NSRect(x: 34, y: 260, width: 56, height: 56),
+           "Left-edge apex presentation rect must shift right by +24 pt")
+    expect(DockLayoutMath.isPointInsideInteractiveDock(
+        pointInSliding: NSPoint(x: 80, y: 288),
+        barFrame: leftBarFrame,
+        magnifiedIconFrames: [apexPresentedRect],
+        edge: .left,
+        edgeMargin: 6,
+        isWaveActive: true
+    ), "Pointer at x=80 over mid-air bouncing icon apex must hit the interactive Dock (Codex P2-03)")
+    expect(!DockLayoutMath.isPointInsideInteractiveDock(
+        pointInSliding: NSPoint(x: 80, y: 140),
+        barFrame: leftBarFrame,
+        magnifiedIconFrames: [apexPresentedRect],
+        edge: .left,
+        edgeMargin: 6,
+        isWaveActive: true
+    ), "Pointer at x=80 in empty transparent headroom beside a non-bouncing icon must stay click-through (Issue #9)")
+    expect(!DockLayoutMath.isPointInsideInteractiveDock(
+        pointInSliding: NSPoint(x: 80, y: 288),
+        barFrame: leftBarFrame,
+        magnifiedIconFrames: [restIconRect],
+        edge: .left,
+        edgeMargin: 6,
+        isWaveActive: true
+    ), "When bouncing icon returns to rest (x=10..66), x=80 in transparent headroom must return to click-through")
+
+    // Stationary-pointer ignoresMouseEvents evolution across rest -> apex -> rest without any mouseMoved event (Codex P2-03)
+    let stationaryPt = NSPoint(x: 80, y: 288)
+    let insideAtRest1 = DockLayoutMath.isPointInsideInteractiveDock(pointInSliding: stationaryPt, barFrame: leftBarFrame, magnifiedIconFrames: [restIconRect], edge: .left, edgeMargin: 6, isWaveActive: true)
+    let insideAtApex = DockLayoutMath.isPointInsideInteractiveDock(pointInSliding: stationaryPt, barFrame: leftBarFrame, magnifiedIconFrames: [apexPresentedRect], edge: .left, edgeMargin: 6, isWaveActive: true)
+    let insideAtRest2 = DockLayoutMath.isPointInsideInteractiveDock(pointInSliding: stationaryPt, barFrame: leftBarFrame, magnifiedIconFrames: [restIconRect], edge: .left, edgeMargin: 6, isWaveActive: true)
+    let ignoreAtRest1 = DockLaunchBounceMath.shouldPanelIgnoreMouseEvents(isRevealed: true, isModalContextMenuOpen: false, isDragActive: false, isWindowExpanded: true, pointerInPanelFrame: true, isInsideInteractiveDock: insideAtRest1)
+    let ignoreAtApex = DockLaunchBounceMath.shouldPanelIgnoreMouseEvents(isRevealed: true, isModalContextMenuOpen: false, isDragActive: false, isWindowExpanded: true, pointerInPanelFrame: true, isInsideInteractiveDock: insideAtApex)
+    let ignoreAtRest2 = DockLaunchBounceMath.shouldPanelIgnoreMouseEvents(isRevealed: true, isModalContextMenuOpen: false, isDragActive: false, isWindowExpanded: true, pointerInPanelFrame: true, isInsideInteractiveDock: insideAtRest2)
+    expect(ignoreAtRest1 == true && ignoreAtApex == false && ignoreAtRest2 == true,
+           "Stationary pointer at x=80 must transition ignoresMouseEvents true (rest) -> false (apex) -> true (rest) (Codex P2-03)")
+
+    // Codex P2-R3-04: AutoHide keep-alive must stay true when pointer rests on a presented bouncing/magnified icon
+    // protruding beyond the static keepAliveZone (1920x1080, 54 pt base, 76 pt magnified, 24 pt bounce, 6 pt margin, Y=115 vs static maxY=114).
+    let staticKeepAlive54 = DockLayoutMath.keepAliveZone(screenFrame: screenRect, barSize: NSSize(width: 520, height: 70), bottomMargin: 6, edge: .bottom)
+    let pointerAboveStaticKeepAlive = NSPoint(x: 960, y: staticKeepAlive54.maxY + 1.0)
+    let presentedApexInScreen = NSRect(x: 922, y: 6 + 1 + 9 + 3.5 + 24, width: 76, height: 76) // maxY = 119.5 > 115
+    let presentedRestInScreen = NSRect(x: 922, y: 6 + 1 + 9 + 3.5, width: 76, height: 76) // maxY = 95.5 < 115
+    expect(!staticKeepAlive54.contains(pointerAboveStaticKeepAlive)
+           && DockLaunchBounceMath.isPointerInsideAutoHideKeepAlive(
+               pointerInScreen: pointerAboveStaticKeepAlive,
+               staticKeepAliveZone: staticKeepAlive54,
+               presentedInteractiveIconRectsInScreen: [presentedApexInScreen],
+               hasActivePopup: false
+           )
+           && !DockLaunchBounceMath.isPointerInsideAutoHideKeepAlive(
+               pointerInScreen: pointerAboveStaticKeepAlive,
+               staticKeepAliveZone: staticKeepAlive54,
+               presentedInteractiveIconRectsInScreen: [presentedRestInScreen],
+               hasActivePopup: false
+           ),
+           "AutoHide keep-alive must cover live presented bouncing+magnified icon apex above static keepAliveZone (Codex P2-R3-04)")
+
+    // 6. Launch identity matching (Cryptex/System alias OK, side-by-side copies strictly isolated)
+    let safariID = DockLaunchBounceMath.LaunchIdentity(bundleID: "com.apple.Safari", url: URL(fileURLWithPath: "/Applications/Safari.app"))
+    let cryptexSafariURL = URL(fileURLWithPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app")
+    expect(DockLaunchBounceMath.matches(identity: safariID, bundleID: "com.apple.Safari", url: cryptexSafariURL),
+           "Safari in /Applications must match macOS Cryptex /System/.../Safari.app alias")
+    let xcodeID = DockLaunchBounceMath.LaunchIdentity(bundleID: "com.apple.dt.Xcode", url: URL(fileURLWithPath: "/Applications/Xcode.app"))
+    let xcodeBetaURL = URL(fileURLWithPath: "/Applications/Xcode-beta.app")
+    expect(!DockLaunchBounceMath.matches(identity: xcodeID, bundleID: "com.apple.dt.Xcode", url: xcodeBetaURL),
+           "Distinct copies (Xcode.app vs Xcode-beta.app) must NEVER cross-bounce")
+    expect(!DockLaunchBounceMath.matches(identity: xcodeID, kind: .finder),
+           "Non-application DockItemKind must never match a launch identity")
+    expect(DockLaunchBounceMath.matches(identity: xcodeID, bundleID: "com.apple.dt.Xcode", url: nil),
+           "URL-less workspace stop notification must match identity by bundleID when unambiguous")
+
+    // 7. Completion & workspace transition decisions
+    expect(!DockLaunchBounceMath.shouldContinueBounceAfterOpenCompletion(errorPresent: true, isFinishedLaunching: false, isActive: false, isTerminated: false),
+           "Launch error must stop bounce immediately")
+    expect(!DockLaunchBounceMath.shouldContinueBounceAfterOpenCompletion(errorPresent: false, isFinishedLaunching: true, isActive: false, isTerminated: false),
+           "Already finished launch must stop bounce immediately")
+    expect(!DockLaunchBounceMath.shouldContinueBounceAfterOpenCompletion(errorPresent: false, isFinishedLaunching: false, isActive: true, isTerminated: false),
+           "Already active app must stop bounce immediately")
+    expect(!DockLaunchBounceMath.shouldContinueBounceAfterOpenCompletion(errorPresent: false, isFinishedLaunching: false, isActive: false, isTerminated: true),
+           "Terminated app must stop bounce immediately")
+    expect(DockLaunchBounceMath.shouldContinueBounceAfterOpenCompletion(errorPresent: false, isFinishedLaunching: false, isActive: false, isTerminated: false),
+           "Spawned app with isFinishedLaunching==false must continue bouncing until didLaunch/didActivate")
+    expect(!DockLaunchBounceMath.shouldContinueBounceAfterOpenCompletion(errorPresent: false, isFinishedLaunching: nil, isActive: nil, isTerminated: nil),
+           "Missing runningApp metadata on completion must fail safe and stop bouncing")
+
+    // 8. Coordinator lifecycle: deduplication, concurrent launches, strict PID isolation (Codex P2-02), expiration, stopAll
+    let coord = DockLaunchBounceCoordinator(maxDuration: 4.5, scheduleTimeout: false)
+    var changeCount = 0
+    coord.onChange = { changeCount += 1 }
+
+    let appAURL = URL(fileURLWithPath: "/Applications/AppAlpha.app")
+    let appBURL = URL(fileURLWithPath: "/Applications/AppBeta.app")
+    let kindA: DockItemKind = .application(bundleID: "com.example.alpha", url: appAURL)
+    let kindB: DockItemKind = .application(bundleID: "com.example.beta", url: appBURL)
+
+    let tokA = coord.beginLaunch(bundleID: "com.example.alpha", url: appAURL, now: 100.0)
+    expect(coord.activeCount == 1 && coord.activeToken(for: kindA) == tokA && changeCount == 1,
+           "beginLaunch must register active bounce and notify onChange")
+    let tokADup = coord.beginLaunch(bundleID: "com.example.alpha", url: appAURL, now: 100.4)
+    expect(tokADup == tokA && coord.activeCount == 1 && changeCount == 1,
+           "Repeated click on already-bouncing app must reuse token without resetting animation")
+
+    let tokB = coord.beginLaunch(bundleID: "com.example.beta", url: appBURL, now: 100.5)
+    expect(tokB != tokA && coord.activeCount == 2 && coord.activeToken(for: kindB) == tokB,
+           "Two concurrent app launches must bounce independently")
+
+    // App A spawns but hasn't finished launching yet -> records PID 4242 and keeps bouncing
+    coord.handleOpenCompletion(token: tokA, errorPresent: false, runningPID: 4242, isFinishedLaunching: false, isActive: false, isTerminated: false)
+    expect(coord.activeToken(for: kindA) == tokA && coord.activeCount == 2,
+           "Spawning openCompletion (isFinishedLaunching==false) must keep bounce alive and record PID")
+
+    // Codex P2-02 Adversarial Case 1: Late termination from older PID 101 at SAME path must NOT cancel launching PID 4242!
+    coord.handleWorkspaceAppEvent(pid: 101, bundleID: "com.example.alpha", url: appAURL, isFinishedLaunching: false, isActive: false, isTerminated: true)
+    expect(coord.activeToken(for: kindA) == tokA && coord.activeCount == 2,
+           "Late didTerminate of different PID 101 at identical path must NOT cancel launching PID 4242 (Codex P2-02)")
+
+    // Codex P2-02 Per-tile PID isolation: an unpinned sibling instance tile running-101-... must NOT bounce for launching PID 4242
+    expect(coord.activeToken(for: kindA, itemID: "running-101-/Applications/AppAlpha.app", runningAppPID: 101) == nil,
+           "Unpinned running tile for sibling PID 101 must NOT bounce alongside launching PID 4242 (Codex P2-02)")
+    expect(coord.activeToken(for: kindA, itemID: "running-4242-/Applications/AppAlpha.app", runningAppPID: 4242) == tokA,
+           "Unpinned running tile matching launching PID 4242 must match active bounce")
+    expect(coord.activeToken(for: kindA, itemID: "pinned-alpha-0", runningAppPID: 101) == nil,
+           "Pinned tile bound to distinct already-running PID 101 must NOT bounce for launching PID 4242")
+
+    // Stale/unknown token cannot stop App A or App B
+    coord.handleOpenCompletion(token: 99999, errorPresent: true, runningPID: nil, isFinishedLaunching: nil, isActive: nil, isTerminated: nil)
+    expect(coord.activeCount == 2,
+           "Stale completion token must be ignored")
+
+    // Workspace event matching PID 4242 (even with nil URL/bundleID) stops ONLY App A
+    coord.handleWorkspaceAppEvent(pid: 4242, bundleID: nil, url: nil, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(coord.activeToken(for: kindA) == nil && coord.activeToken(for: kindB) == tokB && coord.activeCount == 1,
+           "didLaunch matching App A PID must stop ONLY App A while App B continues bouncing")
+
+    // Codex P2-02 Adversarial Case 2: Two distinct copies sharing same bundleID; URL-less didLaunch for copy 1 (PID 501)
+    // must stop ONLY copy 1 (or neither when PID is nil & ambiguous), NEVER copy 2 (PID 502)!
+    let copy1URL = URL(fileURLWithPath: "/Applications/Editor.app")
+    let copy2URL = URL(fileURLWithPath: "/Applications/Editor Beta.app")
+    let copy1Kind: DockItemKind = .application(bundleID: "com.example.editor", url: copy1URL)
+    let copy2Kind: DockItemKind = .application(bundleID: "com.example.editor", url: copy2URL)
+    let tokCopy1 = coord.beginLaunch(bundleID: "com.example.editor", url: copy1URL, initialPID: 501, now: 101.0)
+    let tokCopy2 = coord.beginLaunch(bundleID: "com.example.editor", url: copy2URL, initialPID: 502, now: 101.1)
+    // Ambiguous URL-less & PID-less didLaunch must NOT cancel both copies
+    coord.handleWorkspaceAppEvent(pid: nil, bundleID: "com.example.editor", url: nil, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(coord.activeToken(for: copy1Kind) == tokCopy1 && coord.activeToken(for: copy2Kind) == tokCopy2,
+           "Ambiguous URL-less/PID-less notification must NOT cancel two copies sharing bundleID (Codex P2-02)")
+    // URL-less didLaunch WITH PID 501 stops ONLY copy 1 while copy 2 keeps bouncing
+    coord.handleWorkspaceAppEvent(pid: 501, bundleID: "com.example.editor", url: nil, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(coord.activeToken(for: copy1Kind) == nil && coord.activeToken(for: copy2Kind) == tokCopy2,
+           "URL-less didLaunch for PID 501 must stop ONLY copy 1 and preserve copy 2 (PID 502) (Codex P2-02)")
+    coord.handleWorkspaceAppEvent(pid: 502, bundleID: "com.example.editor", url: nil, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(coord.activeToken(for: copy2Kind) == nil,
+           "URL-less didLaunch for PID 502 must stop copy 2 cleanly")
+
+    // Codex R2 P2-02 Adversarial Case A: Old instance terminating WITH isFinishedLaunching==true must NOT cancel
+    // a newly clicked PID-less launch at the same bundle path!
+    let launchWallNow = Date(timeIntervalSince1970: 2_000_000)
+    let tokFresh = coord.beginLaunch(bundleID: "com.example.gamma", url: URL(fileURLWithPath: "/Applications/Gamma.app"), initialPID: nil, now: 102.0, wallClockNow: launchWallNow)
+    coord.handleWorkspaceAppEvent(
+        pid: 801,
+        bundleID: "com.example.gamma",
+        url: URL(fileURLWithPath: "/Applications/Gamma.app"),
+        launchDate: launchWallNow.addingTimeInterval(-30.0),
+        isFinishedLaunching: true,
+        isActive: false,
+        isTerminated: true
+    )
+    expect(coord.activeToken(for: .application(bundleID: "com.example.gamma", url: URL(fileURLWithPath: "/Applications/Gamma.app"))) == tokFresh,
+           "Terminating older instance (even with isFinishedLaunching==true) must NOT cancel fresh PID-less launch (Codex R2 P2-02A)")
+    coord.handleWorkspaceAppEvent(pid: 802, bundleID: "com.example.gamma", url: URL(fileURLWithPath: "/Applications/Gamma.app"), launchDate: launchWallNow, isFinishedLaunching: true, isActive: false, isTerminated: false)
+
+    // Codex R2 P2-02 Adversarial Case B: Two distinct PIDs (101 & 202) launching at IDENTICAL bundle path stay isolated!
+    let samePathURL = URL(fileURLWithPath: "/Applications/MultiInst.app")
+    let samePathKind: DockItemKind = .application(bundleID: "com.example.multi", url: samePathURL)
+    let tok101 = coord.beginLaunch(bundleID: "com.example.multi", url: samePathURL, initialPID: 101, now: 102.2)
+    let tok202 = coord.beginLaunch(bundleID: "com.example.multi", url: samePathURL, initialPID: 202, now: 102.3)
+    expect(tok101 != tok202
+           && coord.activeToken(for: samePathKind, itemID: "running-101-/Applications/MultiInst.app", runningAppPID: 101) == tok101
+           && coord.activeToken(for: samePathKind, itemID: "running-202-/Applications/MultiInst.app", runningAppPID: 202) == tok202,
+           "Two distinct launching PIDs at identical bundle path must receive independent tokens (Codex R2 P2-02B)")
+    coord.handleWorkspaceAppEvent(pid: 101, bundleID: "com.example.multi", url: samePathURL, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(coord.activeToken(for: samePathKind, itemID: "running-101-/Applications/MultiInst.app", runningAppPID: 101) == nil
+           && coord.activeToken(for: samePathKind, itemID: "running-202-/Applications/MultiInst.app", runningAppPID: 202) == tok202,
+           "Completing PID 101 must leave sibling PID 202 at identical path bouncing (Codex R2 P2-02B)")
+    coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.multi", url: samePathURL, isFinishedLaunching: true, isActive: false, isTerminated: false)
+
+    // Codex R2 P2-02 Adversarial Case C: Two PID-less copies sharing bundleID must NOT both be pruned by URL-less snapshot in periodicTick!
+    let tokNoPID1 = coord.beginLaunch(bundleID: "com.example.editor", url: copy1URL, initialPID: nil, now: 102.5, wallClockNow: launchWallNow)
+    let tokNoPID2 = coord.beginLaunch(bundleID: "com.example.editor", url: copy2URL, initialPID: nil, now: 102.6, wallClockNow: launchWallNow)
+    coord.pruneFinishedUsingSnapshots([
+        .init(pid: 901, bundleID: "com.example.editor", bundleURL: nil, launchDate: launchWallNow, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    ], now: 103.0)
+    expect(coord.activeToken(for: copy1Kind) == tokNoPID1 && coord.activeToken(for: copy2Kind) == tokNoPID2,
+           "periodicTick snapshot with nil bundleURL must NOT cancel two PID-less copies sharing bundleID (Codex R2 P2-02C)")
+    // Snapshot with explicit copy1URL prunes ONLY copy 1 while copy 2 remains active
+    coord.pruneFinishedUsingSnapshots([
+        .init(pid: 901, bundleID: "com.example.editor", bundleURL: copy1URL, launchDate: launchWallNow, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    ], now: 103.1)
+    expect(coord.activeToken(for: copy1Kind) == nil && coord.activeToken(for: copy2Kind) == tokNoPID2,
+           "periodicTick snapshot with explicit copy1URL must prune ONLY copy 1 (Codex R2 P2-02C)")
+    coord.pruneFinishedUsingSnapshots([
+        .init(pid: 902, bundleID: "com.example.editor", bundleURL: copy2URL, launchDate: launchWallNow, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    ], now: 103.2)
+    expect(coord.activeToken(for: copy2Kind) == nil,
+           "periodicTick snapshot with explicit copy2URL must prune copy 2 cleanly")
+
+    // Codex R3 P2-R3-01: Click (PID nil -> T1), willLaunch PID 101 adopts T1, willLaunch PID 202 creates T2,
+    // then openCompletion(token: T1, runningPID: 202) must NOT delete or overwrite PID 101!
+    let r3Coord = DockLaunchBounceCoordinator(maxDuration: 4.5, scheduleTimeout: false)
+    let raceURL = URL(fileURLWithPath: "/Applications/RaceApp.app")
+    let raceKind: DockItemKind = .application(bundleID: "com.example.race", url: raceURL)
+    let r3T1 = r3Coord.beginLaunch(bundleID: "com.example.race", url: raceURL, initialPID: nil, now: 10.0)
+    let r3Adopt101 = r3Coord.beginLaunch(bundleID: "com.example.race", url: raceURL, initialPID: 101, now: 10.05)
+    let r3T2 = r3Coord.beginLaunch(bundleID: "com.example.race", url: raceURL, initialPID: 202, now: 10.10)
+    expect(r3Adopt101 == r3T1 && r3T2 != r3T1 && r3Coord.activeCount == 2,
+           "willLaunch 101 must adopt T1 while willLaunch 202 allocates independent T2")
+    // Variant 1: completion for T1 returns PID 202 with isFinishedLaunching==false -> must NOT duplicate PID 202 or overwrite 101
+    r3Coord.handleOpenCompletion(token: r3T1, errorPresent: false, runningPID: 202, isFinishedLaunching: false, isActive: false, isTerminated: false)
+    expect(r3Coord.activeToken(for: raceKind, itemID: "running-101-/Applications/RaceApp.app", runningAppPID: 101) == r3T1
+           && r3Coord.activeToken(for: raceKind, itemID: "running-202-/Applications/RaceApp.app", runningAppPID: 202) == r3T2,
+           "openCompletion(T1, pid=202, finished=false) must preserve T1->101 and T2->202 without duplicate PID (Codex P2-R3-01)")
+    // Variant 2: completion for T1 returns PID 202 with isFinishedLaunching==true -> cancels ONLY T2 (202), leaving T1 (101) alive!
+    r3Coord.handleOpenCompletion(token: r3T1, errorPresent: false, runningPID: 202, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    r3Coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.race", url: raceURL, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(r3Coord.activeCount == 1
+           && r3Coord.activeToken(for: raceKind, itemID: "running-101-/Applications/RaceApp.app", runningAppPID: 101) == r3T1,
+           "openCompletion(T1, pid=202, finished=true) followed by didLaunch(202) must keep PID 101 bouncing (Codex P2-R3-01)")
+    r3Coord.stopAll()
+
+    // Codex R3 P2-R3-02: Ambiguous URL/PID events must NEVER cancel two competing launches!
+    // Case 1: Two known PIDs at identical path + termination event with pid == -1 and launchDate == nil
+    let p1 = r3Coord.beginLaunch(bundleID: "com.example.race", url: raceURL, initialPID: 301, now: 20.0)
+    let p2 = r3Coord.beginLaunch(bundleID: "com.example.race", url: raceURL, initialPID: 302, now: 20.1)
+    r3Coord.handleWorkspaceAppEvent(pid: -1, bundleID: "com.example.race", url: raceURL, launchDate: nil, isFinishedLaunching: false, isActive: false, isTerminated: true)
+    expect(r3Coord.activeCount == 2
+           && r3Coord.activeToken(for: raceKind, itemID: "running-301-/Applications/RaceApp.app", runningAppPID: 301) == p1
+           && r3Coord.activeToken(for: raceKind, itemID: "running-302-/Applications/RaceApp.app", runningAppPID: 302) == p2,
+           "Ambiguous didTerminate with pid=-1 and nil launchDate must NOT cancel two known PIDs at identical path (Codex P2-R3-02)")
+    r3Coord.stopAll()
+
+    // Case 2 & 3: Two copies with identical filename & bundleID at distinct paths + ONE AppTranslocation event/snapshot
+    let dupA = URL(fileURLWithPath: "/Applications/Twin.app")
+    let dupB = URL(fileURLWithPath: "/Users/test/Desktop/Twin.app")
+    let translocURL = URL(fileURLWithPath: "/private/var/folders/xx/yy/T/AppTranslocation/1234/d/Twin.app")
+    let dupAKind: DockItemKind = .application(bundleID: "com.example.twin", url: dupA)
+    let dupBKind: DockItemKind = .application(bundleID: "com.example.twin", url: dupB)
+    let tDupA = r3Coord.beginLaunch(bundleID: "com.example.twin", url: dupA, initialPID: nil, now: 30.0)
+    let tDupB = r3Coord.beginLaunch(bundleID: "com.example.twin", url: dupB, initialPID: nil, now: 30.1)
+    r3Coord.handleWorkspaceAppEvent(pid: nil, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    expect(r3Coord.activeCount == 2 && r3Coord.activeToken(for: dupAKind) == tDupA && r3Coord.activeToken(for: dupBKind) == tDupB,
+           "Ambiguous AppTranslocation didLaunch must NOT cancel two distinct copies sharing name & bundleID (Codex P2-R3-02)")
+    r3Coord.pruneFinishedUsingSnapshots([
+        .init(pid: 0, bundleID: "com.example.twin", bundleURL: translocURL, isFinishedLaunching: true, isActive: false, isTerminated: false)
+    ], now: 30.5)
+    expect(r3Coord.activeCount == 2 && r3Coord.activeToken(for: dupAKind) == tDupA && r3Coord.activeToken(for: dupBKind) == tDupB,
+           "Ambiguous AppTranslocation snapshot in periodicTick must NOT cancel two distinct copies (Codex P2-R3-02)")
+    r3Coord.stopAll()
+
+    // Codex R4 P2-R4-01 Full lifecycle sequences (willLaunch -> openCompletion -> didLaunch -> didActivate/snapshot)
+    // Repro A1: Click A (T1), Click B (T2), translocated willLaunch(202), openCompletion(T2, pid=202, finished=true), didLaunch(202) -> A alive, B stopped!
+    let r4Coord = DockLaunchBounceCoordinator(maxDuration: 4.5, scheduleTimeout: false)
+    let r4A1 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupA, initialPID: nil, now: 40.0)
+    let r4B1 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupB, initialPID: nil, now: 40.1)
+    _ = r4Coord.beginLaunch(bundleID: "com.example.twin", url: translocURL, initialPID: 202, now: 40.2)
+    r4Coord.handleOpenCompletion(token: r4B1, errorPresent: false, runningPID: 202, isFinishedLaunching: true, isActive: false, isTerminated: false, now: 40.3)
+    r4Coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: false, isTerminated: false, now: 40.35)
+    r4Coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: true, isTerminated: false, now: 40.40)
+    r4Coord.pruneFinishedUsingSnapshots([
+        .init(pid: 202, bundleID: "com.example.twin", bundleURL: translocURL, isFinishedLaunching: true, isActive: true, isTerminated: false)
+    ], now: 40.8)
+    expect(r4Coord.activeCount == 1 && r4Coord.activeToken(for: dupAKind) == r4A1 && r4Coord.activeToken(for: dupBKind) == nil,
+           "Translocated B finishing (finished=true) + didLaunch + didActivate + snapshot must leave Copy A alive (Codex P2-R4-01 Repro A/B)")
+    r4Coord.stopAll()
+
+    // Repro A2: Same sequence with finished=false -> openCompletion merges shell into B, didLaunch(202) stops ONLY B, didActivate(202) leaves A alive!
+    let r4A2 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupA, initialPID: nil, now: 50.0)
+    let r4B2 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupB, initialPID: nil, now: 50.1)
+    _ = r4Coord.beginLaunch(bundleID: "com.example.twin", url: translocURL, initialPID: 202, now: 50.2)
+    r4Coord.handleOpenCompletion(token: r4B2, errorPresent: false, runningPID: 202, isFinishedLaunching: false, isActive: false, isTerminated: false, now: 50.3)
+    r4Coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: false, isTerminated: false, now: 50.5)
+    r4Coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: true, isTerminated: false, now: 50.6)
+    expect(r4Coord.activeCount == 1 && r4Coord.activeToken(for: dupAKind) == r4A2 && r4Coord.activeToken(for: dupBKind) == nil,
+           "Translocated B (finished=false) -> didLaunch(202) -> didActivate(202) must stop ONLY B and keep Copy A alive (Codex P2-R4-01)")
+    r4Coord.stopAll()
+
+    // Repro A3 (Reverse arrival order: didLaunch(202) arrives BEFORE openCompletion(T2, pid=202, finished=false)):
+    let r4A3 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupA, initialPID: nil, now: 60.0)
+    let r4B3 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupB, initialPID: nil, now: 60.1)
+    _ = r4Coord.beginLaunch(bundleID: "com.example.twin", url: translocURL, initialPID: 202, now: 60.2)
+    r4Coord.handleWorkspaceAppEvent(pid: 202, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: false, isTerminated: false, now: 60.25)
+    r4Coord.handleOpenCompletion(token: r4B3, errorPresent: false, runningPID: 202, isFinishedLaunching: false, isActive: false, isTerminated: false, now: 60.30)
+    expect(r4Coord.activeCount == 1 && r4Coord.activeToken(for: dupAKind) == r4A3 && r4Coord.activeToken(for: dupBKind) == nil,
+           "Reverse arrival order (didLaunch before openCompletion) must stop B cleanly via tombstone while preserving A (Codex P2-R4-01)")
+    r4Coord.stopAll()
+
+    // Repro Tile Assignment: Single external translocated launch must NOT animate two distinct pinned Twin.app copies,
+    // while a single pinned Safari.app + Cryptex launch DOES animate Safari cleanly!
+    _ = r4Coord.beginLaunch(bundleID: "com.example.twin", url: translocURL, initialPID: 303, now: 70.0)
+    let twoTwinTiles: [DockLaunchBounceCoordinator.TileDescriptor] = [
+        .init(index: 0, identity: DockLaunchBounceMath.LaunchIdentity(bundleID: "com.example.twin", url: dupA), itemID: "pinned-twin-0", runningAppPID: nil),
+        .init(index: 1, identity: DockLaunchBounceMath.LaunchIdentity(bundleID: "com.example.twin", url: dupB), itemID: "pinned-twin-1", runningAppPID: nil)
+    ]
+    expect(r4Coord.resolveActiveBounces(forTiles: twoTwinTiles).isEmpty,
+           "External ambiguous AppTranslocation launch must NOT bounce two distinct pinned copies sharing name & bundleID (Codex P2-R4-01)")
+    // Codex R5 P2: After DockModelReader.buildItems() runs AppInstanceMatcher.preferredIndex and infers
+    // PID 303 onto BOTH pinned Twin copies ([303, 303]), ambiguous AppTranslocation still must NOT bounce both!
+    let twoTwinTilesAfterRefresh: [DockLaunchBounceCoordinator.TileDescriptor] = [
+        .init(index: 0, identity: DockLaunchBounceMath.LaunchIdentity(bundleID: "com.example.twin", url: dupA), itemID: "pinned-twin-0", runningAppPID: 303),
+        .init(index: 1, identity: DockLaunchBounceMath.LaunchIdentity(bundleID: "com.example.twin", url: dupB), itemID: "pinned-twin-1", runningAppPID: 303)
+    ]
+    expect(r4Coord.resolveActiveBounces(forTiles: twoTwinTilesAfterRefresh).isEmpty,
+           "After AppInstanceMatcher assigns inferred PID [303, 303] to both pinned Twin copies, translocated bounce must remain suppressed (Codex R5 P2)")
+    r4Coord.stopAll()
+
+    // Exact-path launch of Copy B with PID 303 MUST bounce ONLY tile 1 even if tile 0 also inferred PID 303!
+    let tokExactB303 = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupB, initialPID: 303, now: 75.0)
+    let exactBAssigned = r4Coord.resolveActiveBounces(forTiles: twoTwinTilesAfterRefresh)
+    expect(exactBAssigned.count == 1 && exactBAssigned[1]?.token == tokExactB303 && exactBAssigned[0] == nil,
+           "Exact-path launch of Copy B (PID 303) must bounce ONLY Copy B tile even when both tiles carry inferred PID 303 (Codex R5 P2)")
+    r4Coord.stopAll()
+
+    // Codex R5 P3: Click Copy A followed by translocated willLaunch with invalid PID -1 must not leak a second ghost bounce
+    let tokP3A = r4Coord.beginLaunch(bundleID: "com.example.twin", url: dupA, initialPID: nil, now: 78.0)
+    let tokP3Will = r4Coord.beginLaunch(bundleID: "com.example.twin", url: translocURL, initialPID: -1, now: 78.05)
+    r4Coord.handleOpenCompletion(token: tokP3A, errorPresent: false, runningPID: 303, isFinishedLaunching: true, isActive: false, isTerminated: false, now: 78.10)
+    r4Coord.handleWorkspaceAppEvent(pid: 303, bundleID: "com.example.twin", url: translocURL, isFinishedLaunching: true, isActive: false, isTerminated: false, now: 78.15)
+    expect(tokP3Will == tokP3A && r4Coord.activeCount == 0,
+           "Translocated willLaunch with invalid PID -1 must reuse pending unique click and leave 0 residual bounces after completion (Codex R5 P3)")
+    r4Coord.stopAll()
+
+    let tokSafariCryptex = r4Coord.beginLaunch(bundleID: "com.apple.Safari", url: cryptexSafariURL, initialPID: 404, now: 80.0)
+    let safariTiles: [DockLaunchBounceCoordinator.TileDescriptor] = [
+        .init(index: 0, identity: safariID, itemID: "pinned-safari-0", runningAppPID: 404)
+    ]
+    expect(r4Coord.resolveActiveBounces(forTiles: safariTiles)[0]?.token == tokSafariCryptex,
+           "Single unambiguous Cryptex Safari launch must still match pinned /Applications/Safari.app tile (even after PID 404 refresh)")
+    r4Coord.stopAll()
+
+    // Prune before deadline keeps App B; prune at deadline clears App B
+    coord.pruneExpiredOrFinished(now: 104.0)
+    expect(coord.activeToken(for: kindB) == tokB,
+           "pruneExpiredOrFinished before deadline must keep active launch")
+    coord.pruneExpiredOrFinished(now: 105.0)
+    expect(!coord.hasActiveBounces && coord.activeToken(for: kindB) == nil,
+           "pruneExpiredOrFinished at/after deadline must guarantee bounded bounce termination")
+
+    // stopAll clears everything and is idempotent
+    _ = coord.beginLaunch(bundleID: "com.example.alpha", url: appAURL, now: 200.0)
+    let beforeStopAll = changeCount
+    coord.stopAll()
+    coord.stopAll()
+    expect(!coord.hasActiveBounces && changeCount == beforeStopAll + 1,
+           "stopAll must clear active bounces and fire onChange exactly once")
+
+    // 9. Settings persistence & default=true in isolated suite
+    let suiteName = "io.github.fgomsan.MultiScreenDock.tests.v1140.\(UUID().uuidString)"
+    if let suite = UserDefaults(suiteName: suiteName) {
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        let s = DockSettings(defaults: suite)
+        var settingsChanged = 0
+        s.onChange = { settingsChanged += 1 }
+        expect(s.animateOpeningApplications == true,
+               "animateOpeningApplications must default to true matching native macOS Dock")
+        s.animateOpeningApplications = false
+        expect(s.animateOpeningApplications == false && settingsChanged == 1,
+               "Setting animateOpeningApplications=false must persist and trigger onChange")
+        let sReloaded = DockSettings(defaults: suite)
+        expect(sReloaded.animateOpeningApplications == false,
+               "animateOpeningApplications must persist across DockSettings reloads")
+    } else {
+        expect(false, "Failed to allocate isolated UserDefaults suite for v1.14.0 tests")
+    }
+
+    // 10. All 8 languages localized using side-effect-free L10n.overrideLanguageForTesting & measured against actual checkbox width (Codex P3-04)
+    let prevOverride = L10n.overrideLanguageForTesting
+    defer { L10n.overrideLanguageForTesting = prevOverride }
+    let checkboxTextBudget = PreferencesWindowController.fixedWidth - 36 - 32 - 24 // 508 pt usable text width inside card checkbox
+    let checkboxFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    var localizedLabels = Set<String>()
+    for lang in AppLanguage.allCases where lang != .system {
+        L10n.overrideLanguageForTesting = lang
+        let title = L10n.animateOpeningApplications
+        let renderedWidth = ceil((title as NSString).size(withAttributes: [.font: checkboxFont]).width)
+        expect(!title.isEmpty && renderedWidth <= checkboxTextBudget,
+               "L10n.animateOpeningApplications for \(lang.rawValue) ('\(title)', \(renderedWidth) pt) must fit inside Preferences checkbox (\(checkboxTextBudget) pt)")
+        localizedLabels.insert(title)
+    }
+    expect(localizedLabels.count == 8,
+           "All 8 languages must provide distinct translations for L10n.animateOpeningApplications")
+}
+
 @main
 struct TestRunner {
+    @MainActor
     static func main() {
         testIconSizingNeverOverflowsDisplay()
         testTriggerZoneStrictlyInsideKeepAliveZone()
@@ -4075,6 +4766,7 @@ struct TestRunner {
         testV1121StaleProcessLivenessAndAccessibilityGuidance()
         testV1122PreviewDeduplicationAndMinimizedThumbnails()
         testV1130AppSpecificRightClickContextMenu()
+        testV1140OpeningBounceAnimationAndSettings()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

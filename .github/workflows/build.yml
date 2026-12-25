@@ -35,3 +35,22 @@ jobs:
 
       - name: Verify Universal Binary architectures
         run: lipo -info MultiScreenDock.app/Contents/MacOS/MultiScreenDock
+
+      - name: Verify Mac App Store (-DAPP_STORE) build & zero ScreenCaptureKit linkage
+        run: |
+          set -euo pipefail
+          ./build.sh --mas
+          BIN="MultiScreenDock.app/Contents/MacOS/MultiScreenDock"
+          lipo -info "$BIN"
+          OTOOL_OUT="$(otool -arch all -L "$BIN")"
+          if printf '%s\n' "$OTOOL_OUT" | grep -qi "ScreenCaptureKit"; then
+            echo "ERROR: ScreenCaptureKit framework linked in Mac App Store binary!" >&2
+            printf '%s\n' "$OTOOL_OUT" >&2
+            exit 1
+          fi
+          NM_OUT="$(nm -arch all -u "$BIN")"
+          if printf '%s\n' "$NM_OUT" | grep -Eqi "ScreenCaptureKit|SCShareableContent|SCScreenshotManager|SCContentFilter|SCStreamConfiguration|SCWindow"; then
+            echo "ERROR: ScreenCaptureKit symbol referenced in Mac App Store binary!" >&2
+            exit 1
+          fi
+          echo "Mac App Store (-DAPP_STORE) linkage & symbol audit: CLEAN"

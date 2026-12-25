@@ -14,6 +14,7 @@ swiftc -O -parse-as-library \
     "${PROJECT_DIR}/Sources/FolderStackPanel.swift" \
     "${PROJECT_DIR}/Sources/WindowPreviewPanel.swift" \
     "${PROJECT_DIR}/Sources/DockContextMenu.swift" \
+    "${PROJECT_DIR}/Sources/DockLaunchBounce.swift" \
     "${PROJECT_DIR}/Sources/DockPanelView.swift" \
     "${PROJECT_DIR}/Sources/SecondaryMenuBarAndPreferences.swift" \
     "${PROJECT_DIR}/Sources/MultiScreenController.swift" \

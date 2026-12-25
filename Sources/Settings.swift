@@ -144,6 +144,7 @@ final class DockSettings {
         static let avoidNativeDockOverlap = "avoidNativeDockOverlap"
         static let showOverFullScreen = "showOverFullScreen"
         static let hoverMagnification = "hoverMagnification"
+        static let animateOpeningApplications = "animateOpeningApplications"
         static let showRunningUnpinned = "showRunningUnpinned"
         static let bottomMargin = "bottomMargin"
         static let disabledScreens = "disabledScreens"
@@ -181,6 +182,7 @@ final class DockSettings {
             Keys.avoidNativeDockOverlap: true,
             Keys.showOverFullScreen: false,
             Keys.hoverMagnification: true,
+            Keys.animateOpeningApplications: true,
             Keys.showRunningUnpinned: true,
             Keys.bottomMargin: 6.0,
             Keys.disabledScreens: [String](),
@@ -296,6 +298,14 @@ final class DockSettings {
         get { defaults.bool(forKey: Keys.hoverMagnification) }
         set {
             defaults.set(newValue, forKey: Keys.hoverMagnification)
+            onChange?()
+        }
+    }
+
+    var animateOpeningApplications: Bool {
+        get { defaults.bool(forKey: Keys.animateOpeningApplications) }
+        set {
+            defaults.set(newValue, forKey: Keys.animateOpeningApplications)
             onChange?()
         }
     }

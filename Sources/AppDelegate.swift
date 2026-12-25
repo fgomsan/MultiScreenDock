@@ -327,6 +327,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hoverItem.state = settings.hoverMagnification ? .on : .off
         menu.addItem(hoverItem)
 
+        let animateOpeningItem = NSMenuItem(
+            title: L10n.animateOpeningApplications,
+            action: #selector(toggleAnimateOpeningApplications),
+            keyEquivalent: ""
+        )
+        animateOpeningItem.target = self
+        animateOpeningItem.state = settings.animateOpeningApplications ? .on : .off
+        menu.addItem(animateOpeningItem)
+
         let unpinnedItem = NSMenuItem(
             title: L10n.showUnpinnedApps,
             action: #selector(toggleShowUnpinned),
@@ -670,6 +679,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleHoverMagnification() {
         DockSettings.shared.hoverMagnification.toggle()
+    }
+
+    @objc private func toggleAnimateOpeningApplications() {
+        DockSettings.shared.animateOpeningApplications.toggle()
     }
 
     @objc private func toggleShowUnpinned() {

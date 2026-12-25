@@ -1229,7 +1229,7 @@ private final class DynamicCardView: FlippedView {
 final class PreferencesWindowController: NSObject, NSWindowDelegate {
     static let shared = PreferencesWindowController()
 
-    private static let fixedWidth: CGFloat = 600
+    static let fixedWidth: CGFloat = 600
 
     private var window: NSWindow?
     private var scrollView: NSScrollView!
@@ -1256,6 +1256,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var stackStylePopup: NSPopUpButton!
     private var hoverOpensStacksCheckbox: NSButton!
     private var hoverMagCheckbox: NSButton!
+    private var animateOpeningCheckbox: NSButton!
     private var unpinnedCheckbox: NSButton!
     private var fullScreenCheckbox: NSButton!
     private var notificationBadgesCheckbox: NSButton?
@@ -1404,7 +1405,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         cursorY += visH + 12
 
         // 2. Position, Size & Appearance Card
-        let layoutH: CGFloat = showReserveOption ? 301 : 255
+        let layoutH: CGFloat = showReserveOption ? 324 : 278
         let (layoutCard, layoutHeader) = makeCardContainer(
             frame: NSRect(x: 18, y: cursorY, width: cardW, height: layoutH),
             title: L10n.prefSectionLayoutAndTheme
@@ -1450,22 +1451,26 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         hoverMagCheckbox.frame = NSRect(x: 16, y: 181, width: cardW - 32, height: 20)
         layoutCard.addSubview(hoverMagCheckbox)
 
+        animateOpeningCheckbox = NSButton(checkboxWithTitle: L10n.animateOpeningApplications, target: self, action: #selector(onAnimateOpeningToggled(_:)))
+        animateOpeningCheckbox.frame = NSRect(x: 16, y: 204, width: cardW - 32, height: 20)
+        layoutCard.addSubview(animateOpeningCheckbox)
+
         unpinnedCheckbox = NSButton(checkboxWithTitle: L10n.showUnpinnedApps, target: self, action: #selector(onUnpinnedToggled(_:)))
-        unpinnedCheckbox.frame = NSRect(x: 16, y: 204, width: cardW - 32, height: 20)
+        unpinnedCheckbox.frame = NSRect(x: 16, y: 227, width: cardW - 32, height: 20)
         layoutCard.addSubview(unpinnedCheckbox)
 
         fullScreenCheckbox = NSButton(checkboxWithTitle: L10n.keepOverFullScreen, target: self, action: #selector(onFullScreenToggled(_:)))
-        fullScreenCheckbox.frame = NSRect(x: 16, y: 227, width: cardW - 32, height: 20)
+        fullScreenCheckbox.frame = NSRect(x: 16, y: 250, width: cardW - 32, height: 20)
         layoutCard.addSubview(fullScreenCheckbox)
 
         if showReserveOption {
             let badgesCb = NSButton(checkboxWithTitle: L10n.showNotificationBadges, target: self, action: #selector(onNotificationBadgesToggled(_:)))
-            badgesCb.frame = NSRect(x: 16, y: 250, width: cardW - 32, height: 20)
+            badgesCb.frame = NSRect(x: 16, y: 273, width: cardW - 32, height: 20)
             layoutCard.addSubview(badgesCb)
             notificationBadgesCheckbox = badgesCb
 
             let previewsCb = NSButton(checkboxWithTitle: L10n.showWindowPreviewsOnHover, target: self, action: #selector(onWindowPreviewsToggled(_:)))
-            previewsCb.frame = NSRect(x: 16, y: 273, width: cardW - 32, height: 20)
+            previewsCb.frame = NSRect(x: 16, y: 296, width: cardW - 32, height: 20)
             layoutCard.addSubview(previewsCb)
             windowPreviewsCheckbox = previewsCb
         }
@@ -1685,6 +1690,9 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         hoverMagCheckbox.title = L10n.hoverMagnification
         hoverMagCheckbox.state = s.hoverMagnification ? .on : .off
 
+        animateOpeningCheckbox.title = L10n.animateOpeningApplications
+        animateOpeningCheckbox.state = s.animateOpeningApplications ? .on : .off
+
         unpinnedCheckbox.title = L10n.showUnpinnedApps
         unpinnedCheckbox.state = s.showRunningUnpinned ? .on : .off
 
@@ -1883,6 +1891,10 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     @objc private func onHoverMagToggled(_ sender: NSButton) {
         DockSettings.shared.hoverMagnification = (sender.state == .on)
+    }
+
+    @objc private func onAnimateOpeningToggled(_ sender: NSButton) {
+        DockSettings.shared.animateOpeningApplications = (sender.state == .on)
     }
 
     @objc private func onUnpinnedToggled(_ sender: NSButton) {

@@ -313,6 +313,19 @@ enum L10n {
         )
     }
 
+    static var animateOpeningApplications: String {
+        tr(
+            en: "Animate opening applications",
+            es: "Animar apertura de aplicaciones",
+            fr: "Animer l’ouverture des applications",
+            de: "Öffnen von Programmen animieren",
+            pt: "Animar abertura de aplicativos",
+            it: "Anima l’apertura delle applicazioni",
+            ja: "起動中のアプリケーションをアニメーション表示",
+            zh: "动画显示打开的应用程序"
+        )
+    }
+
     static var showUnpinnedApps: String {
         tr(
             en: "Show running unpinned apps",

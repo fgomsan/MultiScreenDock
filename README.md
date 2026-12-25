@@ -14,7 +14,15 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.13.0
+## What's New in v1.14.0
+
+- **Native macOS Opening Bounce Animation ([#16](https://github.com/fgomsan/MultiScreenDock/issues/16) · Direct / Homebrew & Mac App Store):** Clicking any closed application on your extra Docks (or launching it externally while the Dock is visible) now plays an authentic gravity-eased macOS Dock opening bounce across all revealed monitors in millisecond phase lock:
+  - **Edge-Aware Physics & Synchronized Badges:** Bounces cleanly away from the active edge (**Bottom** ↑, **Left** →, **Right** ←) with proportional amplitude (`14–24 pt`), keeps notification badges locked to the bouncing icon, dynamically expands zero-jump panel headroom so neither icon apex nor badge ever clips (even alongside 120 Hz hover magnification), and lands smoothly via a `140 ms` gravity settle when the app finishes opening mid-hop — while keeping transparent headroom click-through for adjacent window controls and freezing panel geometry safely during Finder/FolderStack drag sessions.
+  - **Appearance Setting in 8 Languages (On by Default):** Toggle **Animate opening applications** anytime from **Preferences (`⌘,`) → Position, Size & Appearance** or the menu bar / right-click settings menu (EN, ES, FR, DE, PT, IT, JA, ZH). Respects macOS **Reduce Motion** (`accessibilityDisplayShouldReduceMotion`) immediately, ignores `⌘`-click *Reveal in Finder* and already-running apps, isolates per-instance PIDs, and enforces a bounded safety cap so no icon can ever bounce indefinitely.
+  - **100 % AppKit / CoreAnimation (Direct & Mac App Store):** Uses only public AppKit & QuartzCore APIs with zero extra permissions, working identically in both Direct/Homebrew and sandboxed Mac App Store builds.
+- **3,271 Automated CI Assertions & Continuous MAS Verification:** Expanded the automated suite to cover edge-aware bounce physics, multi-monitor `timeOffset` sync, CoreDrag/FolderStack geometry freezing, `40 ms` mid-settle headroom preservation, `14–80 pt` unclipped icon+badge bounds sweep, strict per-PID instance isolation, presentation-layer hit-testing vs. Issue #9 click-through, and all 8 localized checkbox widths, plus added `-DAPP_STORE` compilation & zero-`ScreenCaptureKit` checks to GitHub Actions CI.
+
+### Previous: v1.13.0
 
 - **App-Specific Right-Click Context Menus ([#17](https://github.com/fgomsan/MultiScreenDock/issues/17) · Direct / Homebrew):** Right-clicking any running app on your secondary Docks (with Accessibility granted) now surfaces native Dock-style, app-specific items without ever stalling the UI (`130 ms` monotonic off-main-thread deadline + `150 ms` fail-open watchdog):
   - **Open & Minimized Windows:** Lists the app's open (`✓` active) and minimized (`◆`) windows directly at the top of the menu; click any window to unminimize, raise, and focus it cleanly across monitors and Spaces (works for Finder too).
@@ -108,7 +116,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.13.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.13.0/MultiScreenDock-v1.13.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.14.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.0/MultiScreenDock-v1.14.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -140,6 +148,7 @@ The menu-bar icon, a right-click on the bar, or **MultiScreenDock Settings** on 
 | Avoid overlapping the native Dock | Hide the extra bar on a display where the native Dock is visible on the active edge | On |
 | Allow on full-screen apps | Join full-screen spaces (`fullScreenAuxiliary`) instead of auto-suppressing on fullscreen monitors | Off |
 | Smooth hover magnification | Continuous 120 Hz raised-cosine wave across neighboring icons (horizontal & vertical) | On |
+| Animate opening applications | Native macOS gravity-eased launch bounce when opening apps (Bottom/Left/Right, phase-synced across monitors, honors Reduce Motion) | On |
 | Position on Screen | Global default (Same as macOS Dock, Bottom, Left, or Right), overridable per display in **Active Displays** | Same as macOS Dock (Auto) |
 | Appearance | System (Follow macOS Light / Dark), Light Glass, or Dark Glass | System |
 | Folder stacks style | Follow macOS Dock (`Fan` / `Grid` / `List`), or override globally | macOS Dock default |
@@ -210,7 +219,7 @@ brew uninstall --cask --zap multiscreendock
 
 ## Limitations
 
-- This is a separate panel, not Apple's Dock process. There is no multi-bounce launch animation, no inline Safari/App Store download progress bar, and no web URL tiles (`url-tile`). Regular and small Dock spacers (`spacer-tile` and `small-spacer-tile`) are supported starting in `v1.6.0`, and red notification badges are supported starting in `v1.8.0` in the Direct/Homebrew build when Accessibility is granted (not available in the sandboxed Mac App Store edition).
+- This is a separate panel, not Apple's Dock process. There is no inline Safari/App Store download progress bar and no web URL tiles (`url-tile`). Native opening bounce animations are supported starting in `v1.14.0` (both Direct/Homebrew and Mac App Store), regular and small Dock spacers (`spacer-tile` and `small-spacer-tile`) are supported starting in `v1.6.0`, and red notification badges are supported starting in `v1.8.0` in the Direct/Homebrew build when Accessibility is granted (not available in the sandboxed Mac App Store edition).
 - Dropping files on a folder **moves** them on the same volume (`FileManager.moveItem`) and **copies** them when Option-dragging or dropping across volumes (`FileManager.copyItem`). If a destination name collision or permission error occurs, the source file stays intact and an alert reports which items failed.
 - **Upper** / **Lower** in the displays menu and the stacked-display/side-by-side crossing dwell derive from actual display adjacency (`hasAdjacentMonitor`).
 - By default, **Allow on full-screen apps** is off and MultiScreenDock automatically suppresses the Dock on any monitor currently showing a fullscreen window. If enabled, it adds `fullScreenAuxiliary` at Dock window level (some exclusive full-screen games may still cover the bar).
@@ -252,7 +261,11 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.13.0:**
+**Novedades en v1.14.0:**
+- **Animación nativa de apertura de aplicaciones ([#16](https://github.com/fgomsan/MultiScreenDock/issues/16) · Directa/Homebrew y Mac App Store):** Al abrir una app cerrada desde tus Docks secundarios (o externamente mientras el Dock está visible), su icono realiza ahora el rebote nativo con curva de gravedad de macOS sincronizado en fase entre todos los monitores visibles, adaptado al borde activo (**Abajo** ↑, **Izquierda** →, **Derecha** ←), con globos de notificación acoplados, aterrizaje suave de `140 ms`, expansión temporal sin recorte ni pérdida de *click-through* y bloqueo seguro de geometría durante arrastres de Finder/FolderStack.
+- **Ajuste de Apariencia en los 8 idiomas (activado por defecto):** Activa o desactiva **Animar apertura de aplicaciones** desde **Preferencias (`⌘,`)** o el menú de la barra; respeta al instante **Reducir movimiento** de macOS, aísla instancias por PID y funciona sin permisos adicionales tanto en la edición Directa/Homebrew como en el Mac App Store (**`3.271` aserciones automáticas en CI**).
+
+**Novedades previas en v1.13.0:**
 - **Menú de clic derecho específico por app, como el Dock nativo ([#17](https://github.com/fgomsan/MultiScreenDock/issues/17) · Directa/Homebrew):** Al hacer clic derecho sobre cualquier app abierta en tus Docks secundarios (con Accesibilidad concedida) ahora muestra —sin bloquear nunca el hilo principal (`130 ms` monotónicos + watchdog `150 ms`)—:
   - **Ventanas abiertas y minimizadas** (`✓` activa, `◆` minimizada, incluido el Finder) con clic directo para traer al frente o desminimizar entre monitores y Spaces.
   - **Acciones rápidas de creación** (*Nueva ventana*, *Nueva ventana privada/Incógnito*, *Nueva pestaña*, *Nuevo…* con sus atajos `⌘N`/`⇧⌘N`/`⌘T`) leídas del menú *Archivo/File* (o *Shell* en emuladores de terminal) en los 8 idiomas + turco, verificadas para **VS Code, Google Chrome, Sourcetree, Safari, Obsidian, Terminal, Office, ChatGPT y Claude**.
@@ -278,7 +291,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.13.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.13.0/MultiScreenDock-v1.13.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.14.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.0/MultiScreenDock-v1.14.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, y la app nunca registra pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en memoria y purgadas al instante). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

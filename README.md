@@ -14,7 +14,16 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.12.2
+## What's New in v1.13.0
+
+- **App-Specific Right-Click Context Menus ([#17](https://github.com/fgomsan/MultiScreenDock/issues/17) · Direct / Homebrew):** Right-clicking any running app on your secondary Docks (with Accessibility granted) now surfaces native Dock-style, app-specific items without ever stalling the UI (`130 ms` monotonic off-main-thread deadline + `150 ms` fail-open watchdog):
+  - **Open & Minimized Windows:** Lists the app's open (`✓` active) and minimized (`◆`) windows directly at the top of the menu; click any window to unminimize, raise, and focus it cleanly across monitors and Spaces (works for Finder too).
+  - **Curated Creation Actions (`New Window`, `New Incognito / Private Window`, `New Tab`, `New…`):** Automatically extracts safe, non-destructive creation actions with native right-aligned shortcuts (`⌘N`, `⇧⌘N`, `⌘T`) from the app's File menu (or `Shell` on terminal emulators) across English, Spanish, French, German, Portuguese, Italian, Japanese, Chinese, and Turkish — verified for **VS Code, Google Chrome, Sourcetree, Safari, Obsidian, Terminal, Office, ChatGPT, and Claude**.
+  - **Open Recent Submenu:** Surfaces recent projects, workspaces, vaults, repositories, and files directly in a nested submenu while stripping destructive history-clearing actions (*Clear Menu*, *Clear Recently Opened*, *Menüyü Boşalt*, *清除選單*, *メニューをクリア*, etc.) across locales and preserving real filesystem paths/documents.
+  - **Per-Instance Process Identity & Edge-Aware Anchoring:** Tracks exact running-app PID & launch date so duplicate instances of the same `.app` never cross-bind, validates live AX menu items fail-closed (`CFBoolean` + live title + leaf check) immediately before pressing, and anchors menus cleanly outside Bottom, Left, and Right Docks (LTR & RTL).
+- **3,152 Automated CI Assertions:** Added 120+ new assertions covering multilingual File/Shell discovery, VS Code/Chrome/Sourcetree/Safari/Obsidian/Audacity/HandBrake/VLC curation, destructive-action blocking, tri-state `InstanceResolution`, strict `CFBoolean` decoding, and edge/RTL anchor clamping; Mac App Store edition remains cleanly isolated (`#if !APP_STORE`).
+
+### Previous: v1.12.2
 
 - **Single-Window Preview Deduplication & Phantom Sheet Filtering ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Direct / Homebrew):** Eliminates duplicate preview cards on apps whose Accessibility and WindowServer titles diverge (e.g., Apple Mail unread-count suffixes `"Inbox – 4608 messages"` vs. `"Inbox"`, or ChatGPT's generic `"ChatGPT"` vs. conversation titles — preferring the specific document/conversation title), filters verified hidden Electron/SwiftUI off-screen backing clones at identical frames, and stops closed/cached off-screen sheets (e.g., Mail cleanup dialogs, Safari/Obsidian scratch windows) from appearing as extra phantom previews — all under strict mutual-unique-best AX↔CG matching with zero cross-window action mismatches.
 - **Real Content Thumbnails for Minimized Windows ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Direct / Homebrew):** Minimized windows (such as Apple Music, Mail, or Outlook) now attempt live `ScreenCaptureKit` capture (`macOS 14+`) with blank/pure-black dummy-frame filtering, plus a PID-scoped, epoch-guarded volatile-RAM last-known thumbnail fallback (`5 min` strict non-rejuvenating TTL, purged immediately on sleep or feature toggle) so minimized windows show their real content instead of only an app logo.
@@ -99,7 +108,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.12.2-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.2/MultiScreenDock-v1.12.2-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.13.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.13.0/MultiScreenDock-v1.13.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -243,7 +252,13 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.12.2:**
+**Novedades en v1.13.0:**
+- **Menú de clic derecho específico por app, como el Dock nativo ([#17](https://github.com/fgomsan/MultiScreenDock/issues/17) · Directa/Homebrew):** Al hacer clic derecho sobre cualquier app abierta en tus Docks secundarios (con Accesibilidad concedida) ahora muestra —sin bloquear nunca el hilo principal (`130 ms` monotónicos + watchdog `150 ms`)—:
+  - **Ventanas abiertas y minimizadas** (`✓` activa, `◆` minimizada, incluido el Finder) con clic directo para traer al frente o desminimizar entre monitores y Spaces.
+  - **Acciones rápidas de creación** (*Nueva ventana*, *Nueva ventana privada/Incógnito*, *Nueva pestaña*, *Nuevo…* con sus atajos `⌘N`/`⇧⌘N`/`⌘T`) leídas del menú *Archivo/File* (o *Shell* en emuladores de terminal) en los 8 idiomas + turco, verificadas para **VS Code, Google Chrome, Sourcetree, Safari, Obsidian, Terminal, Office, ChatGPT y Claude**.
+  - **Submenú «Abrir recientes»** con proyectos, repositorios, vaults y archivos recientes, filtrando automáticamente las órdenes de borrado de historial en todos los idiomas y anclando el menú limpiamente fuera de Docks Abajo/Izquierda/Derecha (**`3.152` aserciones automáticas en CI**).
+
+**Novedades previas en v1.12.2:**
 - **Eliminación de vistas previas duplicadas y ventanas fantasma ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Directa/Homebrew):** Unifica correctamente apps cuyos títulos difieren entre Accesibilidad y WindowServer (p. ej., sufijos de no leídos en Apple Mail o título genérico en ChatGPT, mostrando el título específico de la conversación), descarta clones ocultos off-screen de Electron/SwiftUI en el mismo frame y filtra paneles cerrados o en caché (Mail, Safari, Obsidian) bajo emparejamiento estricto mutuo AX↔CG.
 - **Miniaturas reales de contenido en ventanas minimizadas ([#14](https://github.com/fgomsan/MultiScreenDock/issues/14) · Directa/Homebrew):** Las ventanas minimizadas (como Música, Mail u Outlook) ahora capturan miniatura en vivo vía `ScreenCaptureKit` (`macOS 14+`, filtrando fotogramas vacíos/negros) y utilizan una caché volátil en RAM del último fotograma conocido (aislada por PID, TTL estricto de `5 min`, purgada al reposar o desactivar la opción) en lugar de mostrar solo el icono de la app (**`3.032` aserciones automáticas en CI**).
 
@@ -263,7 +278,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.12.2-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.12.2/MultiScreenDock-v1.12.2-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.13.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.13.0/MultiScreenDock-v1.13.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, y la app nunca registra pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en memoria y purgadas al instante). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

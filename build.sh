@@ -266,9 +266,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.12.2</string>
+    <string>1.13.0</string>
     <key>CFBundleVersion</key>
-    <string>27</string>
+    <string>28</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -299,6 +299,7 @@ SOURCES=(
     "${PROJECT_DIR}/Sources/Models.swift"
     "${PROJECT_DIR}/Sources/FolderStackPanel.swift"
     "${PROJECT_DIR}/Sources/WindowPreviewPanel.swift"
+    "${PROJECT_DIR}/Sources/DockContextMenu.swift"
     "${PROJECT_DIR}/Sources/DockPanelView.swift"
     "${PROJECT_DIR}/Sources/SecondaryMenuBarAndPreferences.swift"
     "${PROJECT_DIR}/Sources/MultiScreenController.swift"

@@ -3609,6 +3609,437 @@ func testV1122PreviewDeduplicationAndMinimizedThumbnails() {
            "Stale epoch store after clear() must be rejected for both live and last-known caches")
 }
 
+func testV1130AppSpecificRightClickContextMenu() {
+    // 1. Display title cleaning (invisible bidi scalars, NBSP, whitespace) & path-aware truncation
+    expect(DockContextMenuMath.cleanDisplayTitle("\u{200E}Nuevo\u{00A0}chat\u{200F}  ") == "Nuevo chat",
+           "cleanDisplayTitle must strip invisible bidi marks and collapse NBSP/extra whitespace")
+    expect(DockContextMenuMath.matchKey("Ouvrir l’élément récent…") == "ouvrir l'élément récent...",
+           "matchKey must normalize smart apostrophes and ellipsis to ASCII")
+    let longPath = "~/Documents/Workspaces/EnterpriseClientName/Microservices/MultiScreenDock"
+    let truncPath = DockContextMenuMath.truncateRecentTitle(longPath, maxLength: 42)
+    expect(truncPath.count <= 42 && truncPath.hasPrefix("~/") && truncPath.hasSuffix("MultiScreenDock") && truncPath.contains("…"),
+           "Long filesystem paths in Open Recent must middle-truncate preserving root and folder name")
+    let longTitle = String(repeating: "A", count: 80)
+    expect(DockContextMenuMath.truncateEnd(longTitle, maxLength: 56).count == 56,
+           "Long window titles must end-truncate to exact maxLength")
+
+    // 2. Top-level File / Shell menu discovery across locales (and safe nil on apps without File/Shell)
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["File", "Edit", "View", "Window"]) == 0,
+           "English File menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Archivo", "Edición", "Visualización"]) == 0,
+           "Spanish Archivo menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Fichier", "Édition"]) == 0,
+           "French Fichier menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Ablage", "Bearbeiten"]) == 0,
+           "German Ablage menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Datei", "Bearbeiten"]) == 0,
+           "German Electron Datei menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Dosya", "Düzenle", "Görünüm"]) == 0,
+           "Turkish Dosya menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["ファイル", "編集"]) == 0,
+           "Japanese File menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["文件", "编辑"]) == 0,
+           "Chinese File menu must match index 0")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Shell", "Edit", "View", "Window"], bundleID: "com.apple.Terminal") == 0,
+           "Terminal Shell menu must match as fallback for terminal emulators")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Apple", "Terminal", "Shell", "Edit"], bundleID: "com.apple.Terminal", appName: "Terminal") == 2,
+           "Terminal [Apple, Terminal, Shell, Edit] must skip app menu at idx 1 and pick Shell at idx 2 (Codex R2 P3-3)")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Session", "Edit", "View"], bundleID: "com.example.NotATerminal") == nil,
+           "Non-terminal apps with a Session menu must NOT be misclassified as File menu (Codex P3-2)")
+    expect(!DockContextMenuMath.isTerminalEmulator(bundleID: "com.vendor.terminal.helper"),
+           "Unknown bundle IDs merely containing '.terminal' must not trigger Shell fallback (Codex R2 P3-3)")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["MyApp", "File", "Edit"], appName: "MyApp") == 1,
+           "2-prefix [App, File, Edit] hierarchy without Apple menu must still find File (Codex P3-2)")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Apple", "MyApp", "File", "Edit"], appName: "MyApp") == 2,
+           "Standard [Apple, App, File, Edit] hierarchy must find File at index 2")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Shell", "File", "Edit"], bundleID: "com.apple.Terminal") == 1,
+           "Standard File menu must take priority over Shell when both exist")
+    expect(DockContextMenuMath.selectPrimaryFileMenuIndex(from: ["Edit", "View", "Window", "Help"]) == nil,
+           "Apps without a File or Shell menu (e.g. Telegram/Tailscale) must return nil")
+
+    func rawItem(_ idx: Int, _ title: String, en: Bool = true, sep: Bool = false, sub: Bool = false, cmd: String = "", mod: Int? = 0) -> DockContextMenuRawMenuItem {
+        DockContextMenuRawMenuItem(index: idx, title: title, isEnabled: en, isSeparator: sep, hasSubmenu: sub, cmdChar: cmd, modifiersMask: mod)
+    }
+
+    // 3. VS Code File menu + Open Recent curation
+    let vscodeFile: [DockContextMenuRawMenuItem] = [
+        rawItem(0, "New Text File", cmd: "N", mod: 0),
+        rawItem(1, "New File…", cmd: "N", mod: 6),
+        rawItem(2, "New Window", cmd: "N", mod: 1),
+        rawItem(3, "", sep: true),
+        rawItem(4, "Open…", cmd: "O", mod: 0),
+        rawItem(5, "Open Folder…"),
+        rawItem(6, "Open Workspace from File…"),
+        rawItem(7, "Open Recent", sub: true),
+        rawItem(8, "", sep: true),
+        rawItem(9, "Save", cmd: "S", mod: 0),
+        rawItem(10, "Close Window", cmd: "W", mod: 1)
+    ]
+    let vscodeActions = DockContextMenuMath.curateCreationActions(vscodeFile)
+    expect(vscodeActions.map(\.displayTitle) == ["New Window", "New Text File", "New File…"],
+           "VS Code must prioritize New Window (⇧⌘N) above New Text File and omit Open/Save/Close")
+    expect(vscodeActions.first?.keyEquivalent == "n" && vscodeActions.first?.modifierMaskRawValue == NSEvent.ModifierFlags([.command, .shift]).rawValue,
+           "VS Code New Window must preserve ⇧⌘N shortcut flags")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(vscodeFile[7]),
+           "VS Code Open Recent submenu must be detected")
+
+    let vscodeRecents: [DockContextMenuRawMenuItem] = [
+        rawItem(0, "Reopen Closed Editor", cmd: "T", mod: 1),
+        rawItem(1, "", sep: true),
+        rawItem(2, "~/Desktop/antigravity/MultiScreenDock"),
+        rawItem(3, "~/Projects/my-web-app"),
+        rawItem(4, "", sep: true),
+        rawItem(5, "More…", cmd: "R", mod: 4),
+        rawItem(6, "Clear Recently Opened")
+    ]
+    let curatedVSRecents = DockContextMenuMath.curateRecentItems(vscodeRecents)
+    expect(curatedVSRecents.filter { !$0.isSeparator }.map(\.displayTitle) == [
+        "Reopen Closed Editor",
+        "~/Desktop/antigravity/MultiScreenDock",
+        "~/Projects/my-web-app",
+        "More…"
+    ], "VS Code Open Recent must keep recent projects/More and strip Clear Recently Opened")
+    expect(curatedVSRecents.last?.isSeparator == false && curatedVSRecents.first?.isSeparator == false,
+           "Curated recent list must never start or end with a separator")
+
+    // 4. Google Chrome File menu (ES & EN)
+    let chromeFile: [DockContextMenuRawMenuItem] = [
+        rawItem(0, "Nueva pestaña", cmd: "T", mod: 0),
+        rawItem(1, "Nueva ventana", cmd: "N", mod: 0),
+        rawItem(2, "Nueva ventana de Incógnito", cmd: "N", mod: 1),
+        rawItem(3, "Volver a abrir pestaña cerrada", cmd: "T", mod: 1),
+        rawItem(4, "Abrir archivo…", cmd: "O", mod: 0),
+        rawItem(5, "Cerrar ventana", cmd: "W", mod: 0),
+        rawItem(6, "Guardar página como…", cmd: "S", mod: 0),
+        rawItem(7, "Compartir", sub: true),
+        rawItem(8, "Imprimir…", cmd: "P", mod: 0)
+    ]
+    let chromeActions = DockContextMenuMath.curateCreationActions(chromeFile)
+    expect(chromeActions.map(\.displayTitle) == ["Nueva ventana", "Nueva ventana de Incógnito", "Nueva pestaña"],
+           "Google Chrome must rank Nueva ventana > Nueva ventana de Incógnito > Nueva pestaña and reject Open/Close/Save/Print")
+
+    // 5. Sourcetree File menu + Open Recent (strips Clear Menu and trailing separator)
+    let sourcetreeFile: [DockContextMenuRawMenuItem] = [
+        rawItem(0, "New…", cmd: "N", mod: 0),
+        rawItem(1, "Open…", cmd: "O", mod: 0),
+        rawItem(2, "Open Recent", sub: true),
+        rawItem(3, "Close", cmd: "W", mod: 0)
+    ]
+    let stActions = DockContextMenuMath.curateCreationActions(sourcetreeFile)
+    expect(stActions.map(\.displayTitle) == ["New…"],
+           "Sourcetree must surface New… (⌘N) and reject Open…/Close")
+    let stRecents = DockContextMenuMath.curateRecentItems([
+        rawItem(0, "backend-api"),
+        rawItem(1, "ios-client"),
+        rawItem(2, "", sep: true),
+        rawItem(3, "Clear Menu")
+    ])
+    expect(stRecents.count == 2 && stRecents.map(\.displayTitle) == ["backend-api", "ios-client"],
+           "Sourcetree Open Recent must strip Clear Menu and drop the dangling separator before it")
+
+    // 6. Safari, Obsidian, WhatsApp, Preview & Activity Monitor edge cases
+    let safariActions = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "Nueva ventana", cmd: "N", mod: 0),
+        rawItem(1, "Nueva ventana privada", cmd: "N", mod: 1),
+        rawItem(2, "Nueva pestaña", cmd: "T", mod: 0),
+        rawItem(3, "Nueva pestaña al final", cmd: "T", mod: 2),
+        rawItem(4, "Nuevo grupo de pestañas vacío", cmd: "N", mod: 4),
+        rawItem(5, "Añadir al Dock…")
+    ])
+    expect(safariActions.map(\.displayTitle) == ["Nueva ventana", "Nueva ventana privada", "Nueva pestaña"],
+           "Safari must keep core 3 actions and reject 'al final', 'grupo de pestañas', and 'Añadir al Dock'")
+
+    let obsidianActions = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "Crear nota", cmd: "N", mod: 0),
+        rawItem(1, "Nueva nota a la derecha", cmd: "N", mod: 1),
+        rawItem(2, "Nueva pestaña", cmd: "T", mod: 0),
+        rawItem(3, "Nueva ventana", cmd: "", mod: 0),
+        rawItem(4, "Open Vault…"),
+        rawItem(5, "Open Recent", sub: true)
+    ])
+    expect(obsidianActions.map(\.displayTitle) == ["Nueva ventana", "Crear nota", "Nueva pestaña"],
+           "Obsidian must prioritize Nueva ventana (even without shortcut) and reject 'a la derecha' / Open Vault")
+
+    let whatsappActions = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "\u{200E}Nuevo chat"),
+        rawItem(1, "\u{200E}Nuevo grupo"),
+        rawItem(2, "\u{200E}Nueva llamada grupal"),
+        rawItem(3, "\u{200E}Bloquear aplicación")
+    ])
+    expect(whatsappActions.map(\.displayTitle) == ["Nuevo chat"],
+           "WhatsApp must strip U+200E, keep Nuevo chat, and reject group/call/lock items")
+
+    let previewActions = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "Nuevo a partir del portapapeles", cmd: "N", mod: 0),
+        rawItem(1, "Abrir…", cmd: "O", mod: 0),
+        rawItem(2, "Abrir recientes", sub: true)
+    ])
+    expect(previewActions.isEmpty,
+           "Preview's 'from clipboard' and 'Open…' must not be surfaced as New Window actions")
+
+    let activityMonitorActions = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "Cerrar"),
+        rawItem(1, "Cerrar todo"),
+        rawItem(2, "Ajustar página…"),
+        rawItem(3, "Imprimir…")
+    ])
+    expect(activityMonitorActions.isEmpty,
+           "Activity Monitor must produce zero creation actions")
+
+    // 7. Empty / disabled-only Open Recent & max-cap separator hygiene
+    let disabledOnlyRecents = DockContextMenuMath.curateRecentItems([
+        rawItem(0, "No Recent Documents", en: false),
+        rawItem(1, "", sep: true),
+        rawItem(2, "Clear Menu", en: true)
+    ])
+    expect(disabledOnlyRecents.isEmpty,
+           "Open Recent containing only disabled placeholders and Clear Menu must curate to empty")
+
+    var manyRecents: [DockContextMenuRawMenuItem] = []
+    for i in 0..<20 {
+        if i == 12 {
+            manyRecents.append(rawItem(i, "", sep: true))
+        } else {
+            manyRecents.append(rawItem(i, "Project \(i)"))
+        }
+    }
+    let cappedRecents = DockContextMenuMath.curateRecentItems(manyRecents, maxItems: 12)
+    expect(cappedRecents.filter { !$0.isSeparator }.count == 12 && cappedRecents.last?.isSeparator == false,
+           "Capped recent list must contain exactly 12 actionable items with zero trailing separator")
+
+    // 8. Multilingual (TR, DE, FR, IT, PT-BR, JA, ZH-Hans, ZH-Hant) + Codex P2-5 real-world AppKit/Safari/Chrome regressions
+    let trActions = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "Yeni Pencere", cmd: "N", mod: 0),
+        rawItem(1, "Yeni Gizli Pencere", cmd: "N", mod: 1)
+    ])
+    expect(trActions.map(\.displayTitle) == ["Yeni Pencere", "Yeni Gizli Pencere"],
+           "Turkish New Window / New Private Window must be recognized and ranked")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Son Kullanılanlar", sub: true)),
+           "Turkish Open Recent submenu must be detected")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Son Kullanılanı Aç", sub: true)),
+           "Turkish AppKit real 'Son Kullanılanı Aç' must be detected (Codex R2 P1-1)")
+    expect(DockContextMenuMath.isClearRecentAction("Menüyü Temizle"),
+           "Turkish Menüyü Temizle must be stripped")
+    expect(DockContextMenuMath.isClearRecentAction("Menüyü Boşalt"),
+           "Turkish AppKit Menüyü Boşalt must be stripped (Codex P2-5)")
+    expect(DockContextMenuMath.isClearRecentAction("清除選單"),
+           "Traditional Chinese AppKit 清除選單 must be stripped (Codex P2-5)")
+    // Codex R2 P2-5, R3 P2-1/P3-4 & R4 P2-3/P3-2: Audacity/HandBrake localized clear items + strict path/extension safety
+    for clearCmd in [
+        "Limpiar archivos recientes", "&Limpiar archivos recientes", "Limpiar ar&chivos recientes",
+        "Effacer les fichiers récents", "&Effacer les fichiers récents", "Effa&cer les fichiers récents",
+        "Cancella i file recenti", "&Cancella i file recenti",
+        "Limpar arquivos recentes", "&Limpar arquivos recentes", "Limpar arquivos re&centes",
+        "最近使ったファイルを消去(&C)", "最近使ったファイルを消去",
+        "メニューをクリア", "Clear Recent Files/Folders",
+        "Clear Recents", "Remove All", "Borrar historial"
+    ] {
+        expect(DockContextMenuMath.isClearRecentAction(clearCmd),
+               "History-clearing action '\(clearCmd)' must be stripped (Codex R4 P2-3/P3-2)")
+    }
+    expect(!DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Clear Recent Files", sub: true)),
+           "Destructive submenu 'Clear Recent Files' must NOT be recognized as Open Recent (Codex R3 P2-1)")
+    expect(!DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Clear Recent Files/Folders", sub: true)),
+           "Destructive submenu 'Clear Recent Files/Folders' must NOT be recognized as Open Recent (Codex R4 P3-2)")
+    for safeRecent in [
+        "~/Projects/clear-logs", "clear-report.pdf", "~/Clear History.md", "Clear History.pdf",
+        "Clear History.mp3", "Clear History.code-workspace", "~/Projects/Remove All"
+    ] {
+        expect(!DockContextMenuMath.isClearRecentAction(safeRecent),
+               "Real recent path/document '\(safeRecent)' must NOT be falsely stripped (Codex R4 P3-2)")
+    }
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Ouvrir les fichiers récents", sub: true)),
+           "Audacity FR 'Ouvrir les fichiers récents' must be detected")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Ouvrir un flux récent", sub: true)),
+           "VLC FR 'Ouvrir un flux récent' must be detected (Codex R5 P3-4)")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Abrir Arquivo Recente", sub: true)),
+           "VLC PT-BR 'Abrir Arquivo Recente' must be detected (Codex R5 P3-4)")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Abrir Recente", sub: true)),
+           "Portuguese AppKit singular Abrir Recente must be detected (Codex P2-5)")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Ouvrir l’élément récent", sub: true)),
+           "French Open Recent with curly apostrophe must be detected")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "Benutzte Dokumente", sub: true)),
+           "German Open Recent must be detected")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "最近使った項目", sub: true)),
+           "Japanese Open Recent must be detected")
+    expect(DockContextMenuMath.isOpenRecentSubmenu(rawItem(0, "打开最近使用的文件", sub: true)),
+           "Chinese Open Recent must be detected")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "新規ウインドウ")) == 1,
+           "Japanese New Window must rank Priority 1")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "新建无痕式窗口")) == 2,
+           "Chinese New Incognito Window must rank Priority 2")
+
+    // Codex P2-5 & R2 P3-2: Real localized Chrome ZH-Hans/ZH-Hant/JA/PT-BR/DE, Safari PT-BR/FR/IT
+    let chromeZH = DockContextMenuMath.curateCreationActions([
+        rawItem(0, "新标签页", cmd: "T", mod: 0),
+        rawItem(1, "打开新的窗口", cmd: "N", mod: 0),
+        rawItem(2, "打开新的无痕式窗口", cmd: "N", mod: 1),
+        rawItem(3, "打开文件…", cmd: "O", mod: 0)
+    ])
+    expect(chromeZH.map(\.displayTitle) == ["打开新的窗口", "打开新的无痕式窗口", "新标签页"],
+           "Simplified Chinese Chrome must accept 打开新的窗口/无痕/新标签页 while rejecting 打开文件… (Codex R2 P3-2)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "新しいタブ", cmd: "T", mod: 0)) == 3,
+           "Japanese Chrome 新しいタブ must be accepted (Codex R2 P3-2)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "新しいタブ(\u{FF06}C)", cmd: "T", mod: 0)) == 3,
+           "Fullwidth ampersand CJK mnemonic 新しいタブ(＆C) must be stripped and accepted (Codex R4 P3-1)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Nova guia", cmd: "T", mod: 0)) == 3,
+           "Brazilian Portuguese Chrome Nova guia must be accepted (Codex R2 P3-2)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Neues Inkognitofenster", cmd: "N", mod: 1)) == 2,
+           "German Chrome Neues Inkognitofenster must rank Priority 2 (Codex R2 P3-2)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "開新視窗", cmd: "N", mod: 0)) == 1,
+           "Traditional Chinese Chrome 開新視窗 must rank Priority 1 (Codex R2 P3-2)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Nova Janela de Navegação Privada", cmd: "N", mod: 1)) == 2,
+           "Brazilian Portuguese Safari Private Window must NOT be vetoed by Turkish 'aç' substring (Codex P2-5)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Nouvel onglet", cmd: "T", mod: 0)) == 3,
+           "French Safari/Chrome Nouvel onglet must be accepted (Codex P2-5)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Nuovo pannello", cmd: "T", mod: 0)) == 3,
+           "Italian Safari Nuovo pannello must be accepted (Codex P2-5)")
+    // Codex R3 P3-5: PT-PT Novo separador, PT-BR Nova janela anônima, TR Yeni Özel Pencere
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Novo separador", cmd: "T", mod: 0)) == 3,
+           "PT-PT Novo separador must be accepted (Codex R3 P3-5)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Nova janela anônima", cmd: "N", mod: 1)) == 2,
+           "PT-BR Nova janela anônima must rank Priority 2 (Codex R3 P3-5)")
+    expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, "Yeni Özel Pencere", cmd: "N", mod: 1)) == 2,
+           "TR Yeni Özel Pencere must rank Priority 2 (Codex R3 P3-5)")
+
+    // Codex P2-5 & R3 P2-2: Synthetic destructive / conjugated / parenthetical / dash-annotated titles MUST be rejected!
+    for dangerousTitle in [
+        "New Private Key",
+        "New File and Erase All Data",
+        "New Document and Remove All",
+        "New File (Deletes Original)",
+        "New Document (Erases All Data)",
+        "New Window – Deletes History",
+        "New File — Overwrites Existing File",
+        "New Document With Very Long Unsuspicious Title Prefix (Erases All Data)"
+    ] {
+        expect(DockContextMenuMath.creationActionPriority(for: rawItem(0, dangerousTitle)) == nil,
+               "Dangerous creation title '\(dangerousTitle)' must be rejected before truncation (Codex R3 P2-2)")
+    }
+
+    // Codex R3 P3-1 & R4 P3-3: DockItem equality MUST independently distinguish runningAppPID AND runningAppLaunchDate
+    let dummyAppIcon = NSImage(size: NSSize(width: 16, height: 16))
+    let dummyURL = URL(fileURLWithPath: "/Applications/Test.app")
+    let t1 = Date(timeIntervalSince1970: 1000)
+    let t2 = Date(timeIntervalSince1970: 2000)
+    let dItemBase = DockItem(id: "pinned-test", label: "Test", kind: .application(bundleID: "com.test", url: dummyURL), icon: dummyAppIcon, isRunning: true, isFrontmost: false, runningAppPID: 1001, runningAppLaunchDate: t1)
+    let dItemDiffPID = DockItem(id: "pinned-test", label: "Test", kind: .application(bundleID: "com.test", url: dummyURL), icon: dummyAppIcon, isRunning: true, isFrontmost: false, runningAppPID: 1002, runningAppLaunchDate: t1)
+    let dItemDiffDate = DockItem(id: "pinned-test", label: "Test", kind: .application(bundleID: "com.test", url: dummyURL), icon: dummyAppIcon, isRunning: true, isFrontmost: false, runningAppPID: 1001, runningAppLaunchDate: t2)
+    expect(dItemBase != dItemDiffPID,
+           "DockItem equality must detect runningAppPID-only changes (Codex R4 P3-3)")
+    expect(dItemBase != dItemDiffDate,
+           "DockItem equality must detect runningAppLaunchDate-only changes (Codex R4 P3-3)")
+
+    // Codex R5 P2-1 / P3-1 / P3-2: Tri-state RunningApp InstanceResolution regression matrix
+    let pApp = "/Applications/Editor.app"
+    let pAppCopy = "/Applications/EditorBeta.app"
+    let snapA = DockModelReader.IdentitySnapshot(pid: 20, bundleID: "com.ed", normalizedPath: pApp, launchDate: t1, isLive: true)
+    let snapB = DockModelReader.IdentitySnapshot(pid: 21, bundleID: "com.ed", normalizedPath: pApp, launchDate: t2, isLive: true)
+    let snapBDiffPath = DockModelReader.IdentitySnapshot(pid: 21, bundleID: "com.ed", normalizedPath: pAppCopy, launchDate: t2, isLive: true)
+    expect(DockModelReader.classifyInstanceResolution(targetPID: 21, targetBundleID: "com.ed", targetNormalizedPath: pApp, targetLaunchDate: t2, candidates: [snapA, snapB]) == .ambiguous,
+           "Two live instances at identical bundle path must classify as .ambiguous")
+    expect(DockModelReader.classifyInstanceResolution(targetPID: 21, targetBundleID: "com.ed", targetNormalizedPath: pApp, targetLaunchDate: t2, candidates: [snapA]) == .unavailable,
+           "Target B terminating mid-count leaving only A must classify as .unavailable (never .unique!) (Codex R5 P2-1)")
+    expect(DockModelReader.classifyInstanceResolution(targetPID: 21, targetBundleID: "com.ed", targetNormalizedPath: pApp, targetLaunchDate: t2, candidates: []) == .unavailable,
+           "Single instance B terminating mid-count must classify as .unavailable (Codex R5 P2-1)")
+    expect(DockModelReader.classifyInstanceResolution(targetPID: 21, targetBundleID: "com.ed", targetNormalizedPath: pApp, targetLaunchDate: t1, candidates: [snapB]) == .unavailable,
+           "Recycled PID with different launchDate must classify as .unavailable")
+    expect(DockModelReader.classifyInstanceResolution(targetPID: 21, targetBundleID: "com.ed", targetNormalizedPath: pApp, targetLaunchDate: nil, candidates: [snapB]) == .unavailable,
+           "Missing expected launchDate must NOT wildcard-match a non-nil live launchDate (Codex R5 P3-1)")
+    expect(DockModelReader.classifyInstanceResolution(targetPID: 21, targetBundleID: "com.ed", targetNormalizedPath: pAppCopy, targetLaunchDate: t2, candidates: [snapA, snapBDiffPath]) == .unique,
+           "Two live copies at distinct paths with same bundleID must classify as .unique for LaunchServices reopen (Codex R5 P3-2)")
+
+    // 11. Edge-aware popup anchor positioning across Bottom, Left, and Right Docks (Codex P3-1)
+    let visFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let menuSz = NSSize(width: 240, height: 320)
+    let bottomAnchor = DockContextMenuMath.computePopupTopLeftInScreen(
+        tileScreenRect: NSRect(x: 680, y: 12, width: 48, height: 48),
+        barScreenRect: NSRect(x: 400, y: 6, width: 640, height: 60),
+        menuSize: menuSz,
+        edge: .bottom,
+        visibleFrame: visFrame
+    )
+    expect(bottomAnchor.y - menuSz.height >= 66 && bottomAnchor.y <= visFrame.maxY - 6,
+           "Bottom Dock menu anchor must sit cleanly above the Dock bar without overlapping the tile")
+    let leftAnchor = DockContextMenuMath.computePopupTopLeftInScreen(
+        tileScreenRect: NSRect(x: 10, y: 420, width: 48, height: 48),
+        barScreenRect: NSRect(x: 4, y: 200, width: 60, height: 500),
+        menuSize: menuSz,
+        edge: .left,
+        visibleFrame: visFrame
+    )
+    expect(leftAnchor.x >= 68 && leftAnchor.x + menuSz.width <= visFrame.maxX - 6,
+           "Left Dock menu anchor must open to the right of the Dock bar without overlapping the icon")
+    let rightAnchor = DockContextMenuMath.computePopupTopLeftInScreen(
+        tileScreenRect: NSRect(x: 1382, y: 420, width: 48, height: 48),
+        barScreenRect: NSRect(x: 1376, y: 200, width: 60, height: 500),
+        menuSize: menuSz,
+        edge: .right,
+        visibleFrame: visFrame
+    )
+    expect(rightAnchor.x + menuSz.width <= 1372 && rightAnchor.x >= visFrame.minX + 6,
+           "Right Dock menu anchor must open to the left of the Dock bar without clipping off-screen")
+
+    // Codex R2 P3-4: Tight screen (800x480) menu taller than visibleFrame must NEVER push topY above visibleFrame.maxY,
+    // and RTL must anchor the top-right corner cleanly.
+    let tinyFrame = NSRect(x: 0, y: 0, width: 800, height: 480)
+    let tallMenuAnchor = DockContextMenuMath.computePopupTopLeftInScreen(
+        tileScreenRect: NSRect(x: 380, y: 12, width: 48, height: 48),
+        barScreenRect: NSRect(x: 200, y: 6, width: 400, height: 60),
+        menuSize: NSSize(width: 240, height: 520),
+        edge: .bottom,
+        visibleFrame: tinyFrame
+    )
+    expect(tallMenuAnchor.y <= tinyFrame.maxY - 6,
+           "Tall menu on short display must keep top edge strictly inside visibleFrame (Codex R2 P3-4)")
+    let rtlLeftAnchor = DockContextMenuMath.computePopupTopLeftInScreen(
+        tileScreenRect: NSRect(x: 10, y: 420, width: 48, height: 48),
+        barScreenRect: NSRect(x: 4, y: 200, width: 60, height: 500),
+        menuSize: menuSz,
+        edge: .left,
+        visibleFrame: visFrame,
+        isRTL: true
+    )
+    expect(rtlLeftAnchor.x == leftAnchor.x + menuSz.width && rtlLeftAnchor.x <= visFrame.maxX - 6,
+           "RTL layout must return the top-right anchor corner spanning the exact cleared menu rect (Codex R2 P3-4)")
+
+    // Codex R2 P3-1: Strict CFBoolean decoding must reject non-boolean NSNumber(2)
+    #if !APP_STORE
+    expect(DockContextMenuIntrospector.decodeStrictCFBoolean(kCFBooleanTrue) == true,
+           "CFBoolean true must decode to true")
+    expect(DockContextMenuIntrospector.decodeStrictCFBoolean(kCFBooleanFalse) == false,
+           "CFBoolean false must decode to false")
+    expect(DockContextMenuIntrospector.decodeStrictCFBoolean(NSNumber(value: 2)) == nil,
+           "Non-boolean NSNumber(2) must fail closed as nil (Codex R2 P3-1)")
+    expect(!DockContextMenuIntrospector.hasUsableBudget(remainingSeconds: 0.001) && !DockContextMenuIntrospector.hasUsableBudget(remainingSeconds: 0.004) && DockContextMenuIntrospector.hasUsableBudget(remainingSeconds: 0.005),
+           "prepareIPC budget threshold must abort cleanly below 5 ms (Codex R4 P3-3)")
+    #endif
+
+    // 9. Window curation ordering (focused -> visible -> minimized), empty fallback, and max cap
+    let curatedWins = DockContextMenuMath.curateWindows([
+        .init(index: 0, title: "Min A", isMinimized: true, isFocused: false),
+        .init(index: 1, title: "Visible B", isMinimized: false, isFocused: false),
+        .init(index: 2, title: "", isMinimized: false, isFocused: true),
+        .init(index: 3, title: "Visible C", isMinimized: false, isFocused: false),
+        .init(index: 4, title: "Min D", isMinimized: true, isFocused: false)
+    ], appName: "Sourcetree")
+    expect(curatedWins.map(\.displayTitle) == ["Sourcetree", "Visible B", "Visible C", "Min A", "Min D"],
+           "curateWindows must order focused -> visible (AX order) -> minimized (AX order) and fall back empty title to appName")
+    expect(curatedWins.first?.isFocused == true && curatedWins.last?.isMinimized == true,
+           "curateWindows must preserve focused and minimized flags accurately")
+
+    // 10. Shortcut parser safety
+    let noCmdOnly = DockContextMenuMath.keyEquivalentSpec(cmdChar: "N", modifiersMask: 0x08)
+    expect(noCmdOnly.keyEquivalent.isEmpty && noCmdOnly.modifierMaskRawValue == 0,
+           "NoCommand bit (0x08) without other modifiers must return empty keyEquivalent")
+    let ctrlOptCmd = DockContextMenuMath.keyEquivalentSpec(cmdChar: "T", modifiersMask: 0x06)
+    expect(ctrlOptCmd.keyEquivalent == "t" && ctrlOptCmd.modifierMaskRawValue == NSEvent.ModifierFlags([.command, .option, .control]).rawValue,
+           "Control+Option+Command shortcut must decode cleanly")
+    let badChar = DockContextMenuMath.keyEquivalentSpec(cmdChar: "AB", modifiersMask: 0)
+    expect(badChar.keyEquivalent.isEmpty,
+           "Multi-character cmdChar must be rejected cleanly")
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -3643,6 +4074,7 @@ struct TestRunner {
         testV1120WindowPreviewsMatchingLayoutCorridorCacheAndSettings()
         testV1121StaleProcessLivenessAndAccessibilityGuidance()
         testV1122PreviewDeduplicationAndMinimizedThumbnails()
+        testV1130AppSpecificRightClickContextMenu()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

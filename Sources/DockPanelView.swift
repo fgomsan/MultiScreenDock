@@ -892,6 +892,7 @@ final class DockTileView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         (window as? DockBarPanel)?.cancelPendingRootFolderHover()
+        DockContextMenuController.shared.cancelPending()
         WindowPreviewController.shared.dismiss(animated: false)
         if event.modifierFlags.contains(.control) {
             rightMouseDown(with: event)
@@ -916,13 +917,45 @@ final class DockTileView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         (window as? DockBarPanel)?.cancelPendingRootFolderHover()
+        DockContextMenuController.shared.cancelPending()
         HoverBubbleController.shared.hide()
         WindowPreviewController.shared.dismiss(animated: false)
         FolderStackController.shared.dismiss(animated: false)
         let barPanel = window as? DockBarPanel
+
+        let runningApp: NSRunningApplication?
+        let includeFileActions: Bool
+        switch item.kind {
+        case .finder:
+            runningApp = DockModelReader.resolveRunningApplication(for: item)
+            includeFileActions = false
+        case .application:
+            runningApp = DockModelReader.resolveRunningApplication(for: item)
+            includeFileActions = true
+        case .directoryOrFile, .trash, .separator, .spacer:
+            runningApp = nil
+            includeFileActions = false
+        }
+
+        if let barPanel,
+           let runningApp,
+           DockContextMenuController.shared.isEligibleForAsyncIntrospection(kind: item.kind, runningApp: runningApp) {
+            DockContextMenuController.shared.fetchAndPresent(
+                for: self,
+                barPanel: barPanel,
+                runningApp: runningApp,
+                appName: item.label,
+                includeFileActions: includeFileActions
+            ) { [weak self] snapshot, liveRunningApp in
+                guard let self else { return NSMenu() }
+                return self.buildContextMenu(appSnapshot: snapshot, preResolvedRunningApp: .some(liveRunningApp))
+            }
+            return
+        }
+
         barPanel?.isContextMenuOpen = true
         defer { barPanel?.isContextMenuOpen = false }
-        let menu = buildContextMenu()
+        let menu = buildContextMenu(appSnapshot: nil, preResolvedRunningApp: .some(runningApp))
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
@@ -937,8 +970,16 @@ final class DockTileView: NSView {
         case .finder:
             openFinder(withModifiers: cleanMods)
 
-        case .application(let bundleID, let url):
-            let running = DockModelReader.findRunningApplication(bundleID: bundleID, url: url)
+        case .application(_, let url):
+            let isExplicitRunningInstance = item.id.hasPrefix("running-")
+            let running = DockModelReader.resolveRunningApplication(for: item)
+            let expectedLaunchDate = running?.launchDate
+            // If an explicit unpinned running instance (`running-<pid>-...`) has already terminated or had
+            // its PID recycled, abort cleanly instead of relaunching or activating a sibling instance.
+            if isExplicitRunningInstance && running == nil {
+                MultiScreenController.shared.refreshAll(forceLayout: false)
+                return
+            }
             let performStandardClick = { [weak running] in
                 let action = DockLayoutMath.planApplicationClick(
                     plistURL: url,
@@ -957,6 +998,38 @@ final class DockTileView: NSView {
                     running?.hide()
 
                 case .reopenAndActivate(let targetURL, let unhideFirst, let hidesOthers):
+                    if let running {
+                        switch DockModelReader.resolveInstanceState(for: running, expectedLaunchDate: expectedLaunchDate) {
+                        case .unavailable:
+                            // Process vanished or PID was recycled between resolution and click dispatch:
+                            // abort cleanly rather than silently opening a sibling instance or relaunching.
+                            MultiScreenController.shared.refreshAll(forceLayout: false)
+                            return
+                        case .ambiguous:
+                            if unhideFirst {
+                                running.unhide()
+                            }
+                            let activated: Bool
+                            if #available(macOS 14.0, *) {
+                                NSApp.yieldActivation(to: running)
+                                activated = running.activate()
+                            } else {
+                                activated = running.activate(options: [.activateIgnoringOtherApps])
+                            }
+                            if activated && hidesOthers {
+                                for other in NSWorkspace.shared.runningApplications
+                                where other.activationPolicy == .regular && other != running && !other.isTerminated {
+                                    other.hide()
+                                }
+                            }
+                            return
+                        case .unique:
+                            break
+                        }
+                    } else if isExplicitRunningInstance {
+                        MultiScreenController.shared.refreshAll(forceLayout: false)
+                        return
+                    }
                     if unhideFirst {
                         running?.unhide()
                     }
@@ -1053,13 +1126,32 @@ final class DockTileView: NSView {
 
     // MARK: - Context Menu
 
-    private func buildContextMenu() -> NSMenu {
+    private func buildContextMenu(
+        appSnapshot: DockContextMenuSnapshot? = nil,
+        preResolvedRunningApp: NSRunningApplication?? = nil
+    ) -> NSMenu {
         let menu = NSMenu(title: item.label)
         menu.autoenablesItems = false
 
         let isSandboxed = DockSettings.effectiveIsSandboxed
         switch item.kind {
         case .finder:
+            let finderApp: NSRunningApplication?
+            if let pre = preResolvedRunningApp {
+                finderApp = pre.flatMap { $0.isTerminated ? nil : $0 }
+            } else {
+                finderApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+            }
+            if let snapshot = appSnapshot,
+               let finderApp,
+               DockContextMenuController.shared.populateAppSpecificSections(
+                   into: menu,
+                   snapshot: snapshot,
+                   runningApp: finderApp,
+                   appName: "Finder"
+               ) {
+                menu.addItem(.separator())
+            }
             if !isSandboxed {
                 let newWin = NSMenuItem(title: L10n.newFinderWindow, action: #selector(ctxNewFinderWindow), keyEquivalent: "")
                 newWin.target = self
@@ -1071,6 +1163,25 @@ final class DockTileView: NSView {
             }
 
         case .application(let bundleID, let url):
+            // Reuse the pre-resolved NSRunningApplication from rightMouseDown (even when nil) so we never
+            // invoke findRunningApplication twice on the main thread.
+            let running: NSRunningApplication?
+            if let pre = preResolvedRunningApp {
+                running = pre.flatMap { $0.isTerminated ? nil : $0 }
+            } else {
+                running = DockModelReader.findRunningApplication(bundleID: bundleID, url: url)
+            }
+            if let snapshot = appSnapshot,
+               let running,
+               DockContextMenuController.shared.populateAppSpecificSections(
+                   into: menu,
+                   snapshot: snapshot,
+                   runningApp: running,
+                   appName: item.label
+               ) {
+                menu.addItem(.separator())
+            }
+
             let openItem = NSMenuItem(title: item.isRunning ? L10n.showApp(item.label) : L10n.openApp(item.label), action: #selector(ctxOpenPrimary), keyEquivalent: "")
             openItem.target = self
             menu.addItem(openItem)
@@ -1080,7 +1191,7 @@ final class DockTileView: NSView {
             reveal.target = self
             menu.addItem(reveal)
 
-            if let running = DockModelReader.findRunningApplication(bundleID: bundleID, url: url) {
+            if let running {
                 menu.addItem(.separator())
                 let hideItem = NSMenuItem(title: running.isHidden ? L10n.showSingle : L10n.hideSingle, action: #selector(ctxToggleHideApp(_:)), keyEquivalent: "")
                 hideItem.representedObject = running
@@ -1231,18 +1342,37 @@ final class DockTileView: NSView {
 
     @objc private func ctxToggleHideApp(_ sender: NSMenuItem) {
         guard let app = sender.representedObject as? NSRunningApplication else { return }
-        if app.isHidden {
-            app.unhide()
-            if let appURL = app.bundleURL {
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                config.createsNewApplicationInstance = false
-                NSWorkspace.shared.openApplication(at: appURL, configuration: config, completionHandler: nil)
+        let state = DockModelReader.resolveInstanceState(for: app, expectedLaunchDate: app.launchDate)
+        switch state {
+        case .unavailable:
+            MultiScreenController.shared.refreshAll(forceLayout: false)
+            return
+        case .ambiguous:
+            if app.isHidden {
+                app.unhide()
+                if #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: app)
+                    _ = app.activate()
+                } else {
+                    _ = app.activate(options: [.activateIgnoringOtherApps])
+                }
             } else {
-                _ = app.activate(options: [.activateAllWindows])
+                app.hide()
             }
-        } else {
-            app.hide()
+        case .unique:
+            if app.isHidden {
+                app.unhide()
+                if let appURL = app.bundleURL {
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = true
+                    config.createsNewApplicationInstance = false
+                    NSWorkspace.shared.openApplication(at: appURL, configuration: config, completionHandler: nil)
+                } else {
+                    _ = app.activate(options: [.activateAllWindows])
+                }
+            } else {
+                app.hide()
+            }
         }
     }
 
@@ -2221,11 +2351,42 @@ final class DockBarPanel: NSPanel {
         case spacer
     }
 
-    var isContextMenuOpen = false {
-        didSet {
+    private var isPendingContextMenuFetch = false
+    private var isContextMenuModalPresented = false
+
+    var isContextMenuOpen: Bool {
+        get { isPendingContextMenuFetch || isContextMenuModalPresented }
+        set {
+            let oldValue = isContextMenuOpen
+            isContextMenuModalPresented = newValue
             if oldValue != isContextMenuOpen {
                 syncMousePassthrough(at: NSEvent.mouseLocation)
             }
+        }
+    }
+
+    func setPendingContextMenuFetch(_ pending: Bool) {
+        let oldValue = isContextMenuOpen
+        isPendingContextMenuFetch = pending
+        if oldValue != isContextMenuOpen {
+            syncMousePassthrough(at: NSEvent.mouseLocation)
+        }
+    }
+
+    func transitionPendingContextMenuToModal() {
+        let oldValue = isContextMenuOpen
+        isPendingContextMenuFetch = false
+        isContextMenuModalPresented = true
+        if oldValue != isContextMenuOpen {
+            syncMousePassthrough(at: NSEvent.mouseLocation)
+        }
+    }
+
+    func finishModalContextMenu() {
+        let oldValue = isContextMenuOpen
+        isContextMenuModalPresented = false
+        if oldValue != isContextMenuOpen {
+            syncMousePassthrough(at: NSEvent.mouseLocation)
         }
     }
     var isFolderStackOpen = false {
@@ -2280,6 +2441,7 @@ final class DockBarPanel: NSPanel {
 
     func tearDown() {
         cancelPendingRootFolderHover()
+        DockContextMenuController.shared.cancelPending(for: self)
         if isWindowPreviewOpen {
             WindowPreviewController.shared.dismiss(animated: false)
         } else {
@@ -2538,6 +2700,7 @@ final class DockBarPanel: NSPanel {
     }
 
     override func mouseDown(with event: NSEvent) {
+        DockContextMenuController.shared.cancelPending()
         if event.modifierFlags.contains(.control) {
             presentDockSettingsMenu(with: event)
             return
@@ -2548,6 +2711,7 @@ final class DockBarPanel: NSPanel {
     private func presentDockSettingsMenu(with event: NSEvent) {
         guard let settingsMenu = AppDelegate.shared?.buildFreshSettingsMenu(includeShortcuts: true),
               let targetView = contentView else { return }
+        DockContextMenuController.shared.cancelPending()
         HoverBubbleController.shared.hide()
         WindowPreviewController.shared.dismiss(animated: false)
         isContextMenuOpen = true
@@ -3161,6 +3325,7 @@ final class DockBarPanel: NSPanel {
 
     func conceal(animated: Bool, onConcealed: (() -> Void)? = nil) {
         cancelPendingRootFolderHover()
+        DockContextMenuController.shared.cancelPending(for: self)
         if isWindowPreviewOpen {
             WindowPreviewController.shared.dismiss(animated: false)
         } else {
@@ -3262,6 +3427,7 @@ final class DockBarPanel: NSPanel {
 
     private func rebuildSubviews(items: [DockItem], iconSize: CGFloat) {
         cancelPendingRootFolderHover()
+        DockContextMenuController.shared.cancelPending(for: self)
         itemsContainer.subviews.forEach { $0.removeFromSuperview() }
         renderedElements.removeAll(keepingCapacity: true)
         cachedWaveSlotInputs.removeAll(keepingCapacity: true)

@@ -38,8 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             object: nil
         )
 
+        DockSettings.shared.onLaunchAtLoginStateChange = {
+            PreferencesWindowController.shared.refreshIfVisible()
+        }
+
+        let loginItemStatusBeforeRecovery = DockSettings.shared.currentLoginItemServiceStatus
         if Bundle.main.bundleURL.pathExtension == "app" {
-            DockSettings.shared.migrateLegacyLaunchAgentIfNeeded()
             DockSettings.shared.recoverLaunchAtLoginIfNeeded()
         }
 
@@ -54,7 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // On a single-screen MacBook (where the camera notch often hides extra menu bar items),
         // open Preferences on manual launch so the user sees immediate feedback without stealing focus at login.
-        if NSScreen.screens.count <= 1 && !DockSettings.shared.launchAtLogin {
+        if LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
+            screenCount: NSScreen.screens.count,
+            statusBeforeStartupRecovery: loginItemStatusBeforeRecovery
+        ) {
             PreferencesWindowController.shared.showWindow()
         }
     }
@@ -569,13 +576,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showMenuBarIconItem.state = settings.showMenuBarIcon ? .on : .off
         menu.addItem(showMenuBarIconItem)
 
-        let loginStatus = settings.launchAtLogin
-        let loginTitle = settings.launchAtLoginRequiresApproval
-            ? "\(L10n.launchAtLogin)\(L10n.loginItemRequiresApprovalBadge)"
-            : L10n.launchAtLogin
+        let loginDisplayState = settings.launchAtLoginDisplayState()
+        let loginTitle = DockSettings.launchAtLoginControlTitle(for: loginDisplayState)
         let loginItem = NSMenuItem(title: loginTitle, action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.target = self
-        loginItem.state = loginStatus ? .on : .off
+        loginItem.state = (loginDisplayState != .off) ? .on : .off
         menu.addItem(loginItem)
 
         if !DockSettings.effectiveIsAppStoreBuild {
@@ -787,7 +792,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleLaunchAtLogin() {
-        DockSettings.shared.launchAtLogin.toggle()
+        let isCurrentlyActiveOrPending = DockSettings.shared.launchAtLoginDisplayState() != .off
+        DockSettings.shared.setLaunchAtLogin(!isCurrentlyActiveOrPending)
         PreferencesWindowController.shared.refreshIfVisible()
     }
 

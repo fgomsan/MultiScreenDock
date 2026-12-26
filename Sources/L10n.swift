@@ -1142,29 +1142,68 @@ enum L10n {
         )
     }
 
-    static var loginItemRecoveryTitle: String {
+    static var loginItemRecoveryPendingBadge: String {
         tr(
-            en: "Launch at Login Needs Re-Approval",
-            es: "El inicio automático requiere reactivación",
-            fr: "Ouverture à la connexion à réactiver",
-            de: "Anmeldeobjekt muss erneut erlaubt werden",
-            pt: "Iniciar com o Mac precisa de reaprovação",
-            it: "Apertura al login da riattivare",
-            ja: "「ログイン時に開く」の再許可が必要です",
-            zh: "需要重新批准“登录时自动打开”"
+            en: " (Pending — click to turn off)",
+            es: " (Pendiente — clic para desactivar)",
+            fr: " (En attente — cliquer pour désactiver)",
+            de: " (Ausstehend — zum Deaktivieren klicken)",
+            pt: " (Pendente — clique para desativar)",
+            it: " (In sospeso — clicca per disattivare)",
+            ja: "（保留中・クリックでオフ）",
+            zh: "（待恢复 · 点击关闭）"
         )
     }
 
-    static var loginItemRecoveryMessage: String {
+    static var loginItemRecoveryRequiresApprovalTitle: String {
         tr(
-            en: "macOS reset MultiScreenDock’s Login Item after a recent system or app update, so it could not re-enable automatically.\n\nOpen System Settings → General → Login Items & Extensions and enable MultiScreenDock so it starts automatically next time you log in.",
-            es: "macOS ha restablecido el elemento de inicio de MultiScreenDock tras una actualización del sistema o de la app y no se pudo reactivar automáticamente.\n\nAbre Ajustes del Sistema → General → Ítems de inicio y extensiones y activa MultiScreenDock para que se inicie solo al arrancar sesión.",
-            fr: "macOS a réinitialisé l’élément d’ouverture de MultiScreenDock après une mise à jour du système ou de l’app, empêchant sa réactivation automatique.\n\nOuvrez Réglages Système → Général → Ouverture et extensions et activez MultiScreenDock pour qu’il se lance automatiquement à la connexion.",
-            de: "macOS hat das Anmeldeobjekt von MultiScreenDock nach einem System- oder App-Update zurückgesetzt, sodass es nicht automatisch wieder aktiviert werden konnte.\n\nÖffne Systemeinstellungen → Allgemein → Anmeldeobjekte & Erweiterungen und aktiviere MultiScreenDock für den automatischen Start.",
-            pt: "O macOS redefiniu o item de início do MultiScreenDock após uma atualização do sistema ou do app, impedindo a reativação automática.\n\nAbra Ajustes do Sistema → Geral → Itens de Início e Extensões e ative o MultiScreenDock para que ele abra automaticamente ao iniciar sessão.",
-            it: "macOS ha reimpostato l’elemento di login di MultiScreenDock dopo un aggiornamento di sistema o dell’app e non è stato possibile riattivarlo automaticamente.\n\nApri Impostazioni di Sistema → Generali → Elementi login ed estensioni e attiva MultiScreenDock per avviarlo automaticamente al login.",
-            ja: "最近のmacOSまたはアプリのアップデートにより、MultiScreenDockのログイン項目がリセットされ、自動的に再登録できませんでした。\n\nシステム設定 → 一般 → ログイン項目と機能拡張 を開き、MultiScreenDock を有効にすると次回ログイン時から自動起動します。",
-            zh: "近期的 macOS 或应用更新重置了 MultiScreenDock 的登录项，导致无法自动重新启用。\n\n请打开系统设置 → 通用 → 登录项与扩展，重新启用 MultiScreenDock，以便下次登录时自动启动。"
+            en: "Launch at Login Is Turned Off in System Settings",
+            es: "El inicio automático está desactivado en Ajustes del Sistema",
+            fr: "L’ouverture à la connexion est désactivée dans Réglages Système",
+            de: "„Bei der Anmeldung öffnen“ ist in den Systemeinstellungen deaktiviert",
+            pt: "Iniciar com o Mac está desativado nos Ajustes do Sistema",
+            it: "L’apertura al login è disattivata in Impostazioni di Sistema",
+            ja: "システム設定で「ログイン時に開く」がオフになっています",
+            zh: "“登录时自动打开”已在系统设置中关闭"
+        )
+    }
+
+    static var loginItemRecoveryRequiresApprovalMessage: String {
+        tr(
+            en: "MultiScreenDock is set to launch at login, but macOS currently has it turned off or waiting for approval in System Settings → General → Login Items.\n\nIf you want MultiScreenDock to start automatically when you log in, enable it in Login Items settings. If you turned it off intentionally, choose Keep Off.",
+            es: "MultiScreenDock está configurado para abrirse al iniciar sesión, pero macOS lo tiene actualmente desactivado o pendiente de aprobación en Ajustes del Sistema → General → Ítems de inicio.\n\nSi quieres que se abra automáticamente al iniciar sesión, actívalo en Ajustes de Inicio. Si lo desactivaste a propósito, elige Mantener desactivado.",
+            fr: "MultiScreenDock est configuré pour s’ouvrir à la connexion, mais macOS l’a actuellement désactivé ou mis en attente d’autorisation dans Réglages Système → Général → Ouverture.\n\nSi vous souhaitez qu’il démarre automatiquement à la connexion, activez-le dans les réglages d’ouverture. Si vous l’avez désactivé volontairement, choisissez Laisser désactivé.",
+            de: "MultiScreenDock ist so eingestellt, dass es bei der Anmeldung geöffnet wird, aber in macOS ist es derzeit unter Systemeinstellungen → Allgemein → Anmeldeobjekte deaktiviert oder wartet auf Freigabe.\n\nAktiviere MultiScreenDock dort für den automatischen Start, oder wähle „Aus lassen“, wenn du es absichtlich deaktiviert hast.",
+            pt: "O MultiScreenDock está configurado para abrir ao iniciar sessão, mas no macOS ele está desativado ou aguardando aprovação em Ajustes do Sistema → Geral → Itens de Início de Sessão.\n\nSe quiser que ele abra automaticamente ao iniciar sessão, ative-o em Itens de Início de Sessão. Se você desativou de propósito, escolha Manter desativado.",
+            it: "MultiScreenDock è configurato per aprirsi al login, ma su macOS risulta attualmente disattivato o in attesa di approvazione in Impostazioni di Sistema → Generali → Elementi login.\n\nSe vuoi che si avvii automaticamente al login, abilitalo in Elementi login. Se lo hai disattivato volontariamente, scegli Mantieni disattivato.",
+            ja: "MultiScreenDock はログイン時に開く設定になっていますが、macOS の「システム設定 → 一般 → ログイン項目」で現在オフになっているか承認待ちの状態です。\n\n自動起動させたい場合はログイン項目の設定で有効にしてください。意図的にオフにした場合は「オフのままにする」を選んでください。",
+            zh: "MultiScreenDock 已设为登录时自动打开，但在 macOS 的“系统设置 → 通用 → 登录项”中目前处于关闭或等待批准状态。\n\n如需开机登录后自动启动，请在登录项设置中重新启用；如果您是有意关闭的，请选择“保持关闭”。"
+        )
+    }
+
+    static var loginItemRecoveryFailedTitle: String {
+        tr(
+            en: "Could Not Restore Launch at Login",
+            es: "No se pudo restaurar el inicio automático",
+            fr: "Impossible de restaurer l’ouverture à la connexion",
+            de: "„Bei der Anmeldung öffnen“ konnte nicht wiederhergestellt werden",
+            pt: "Não foi possível restaurar o início automático",
+            it: "Impossibile ripristinare l’apertura al login",
+            ja: "「ログイン時に開く」を復元できませんでした",
+            zh: "无法恢复“登录时自动打开”"
+        )
+    }
+
+    static var loginItemRecoveryFailedMessage: String {
+        tr(
+            en: "MultiScreenDock is set to launch at login, but macOS could not automatically re-register it.\n\nMake sure MultiScreenDock is in your Applications folder and try turning Launch at Login on again in Preferences (or add it in Login Items settings). Choose Keep Off if you no longer want automatic startup.",
+            es: "MultiScreenDock está configurado para abrirse al iniciar sesión, pero macOS no pudo volver a registrarlo automáticamente.\n\nComprueba que MultiScreenDock esté en la carpeta Aplicaciones y prueba a activar de nuevo el inicio automático en Preferencias (o añádelo en Ítems de inicio). Elige Mantener desactivado si ya no quieres que se abra al iniciar sesión.",
+            fr: "MultiScreenDock est configuré pour s’ouvrir à la connexion, mais macOS n’a pas pu le réenregistrer automatiquement.\n\nVérifiez que MultiScreenDock se trouve dans le dossier Applications puis réactivez l’ouverture à la connexion dans Préférences (ou ajoutez-le dans les réglages d’ouverture). Choisissez Laisser désactivé si vous ne souhaitez plus le démarrage automatique.",
+            de: "MultiScreenDock ist für den automatischen Start bei der Anmeldung eingestellt, konnte von macOS jedoch nicht automatisch erneut registriert werden.\n\nStelle sicher, dass MultiScreenDock im Ordner „Programme“ liegt, und aktiviere „Bei der Anmeldung öffnen“ erneut in den Einstellungen (oder füge es unter Anmeldeobjekte hinzu). Wähle „Aus lassen“, wenn kein automatischer Start mehr gewünscht ist.",
+            pt: "O MultiScreenDock está configurado para abrir ao iniciar sessão, mas o macOS não conseguiu registrá-lo novamente de forma automática.\n\nVerifique se o MultiScreenDock está na pasta Aplicativos e tente ativar novamente em Preferências (ou adicione-o em Itens de Início de Sessão). Escolha Manter desativado se não quiser mais o início automático.",
+            it: "MultiScreenDock è configurato per aprirsi al login, ma macOS non è riuscito a registrarlo di nuovo automaticamente.\n\nVerifica che MultiScreenDock sia nella cartella Applicazioni e prova a riattivare l’apertura al login in Preferenze (oppure aggiungilo in Elementi login). Scegli Mantieni disattivato se non desideri più l’avvio automatico.",
+            ja: "MultiScreenDock はログイン時に開く設定になっていますが、macOS で自動的に再登録できませんでした。\n\nMultiScreenDock が「アプリケーション」フォルダにあることを確認し、環境設定で「ログイン時に開く」を再度オンにしてください（またはログイン項目の設定から追加できます）。自動起動が不要な場合は「オフのままにする」を選んでください。",
+            zh: "MultiScreenDock 已设为登录时自动打开，但 macOS 无法自动重新注册该登录项。\n\n请确认 MultiScreenDock 位于“应用程序”文件夹中，然后在偏好设置中重新开启“登录时自动打开”（或在登录项设置中手动添加）。如果不再需要自动启动，请选择“保持关闭”。"
         )
     }
 
@@ -1174,10 +1213,23 @@ enum L10n {
             es: "Abrir Ajustes de Inicio",
             fr: "Ouvrir les réglages d’ouverture",
             de: "Anmeldeobjekte öffnen",
-            pt: "Abrir Itens de Início",
-            it: "Apri Impostazioni Login",
+            pt: "Abrir Itens de Início de Sessão",
+            it: "Apri Elementi login",
             ja: "ログイン項目の設定を開く",
             zh: "打开登录项设置"
+        )
+    }
+
+    static var loginItemKeepOffBtn: String {
+        tr(
+            en: "Keep Off",
+            es: "Mantener desactivado",
+            fr: "Laisser désactivé",
+            de: "Aus lassen",
+            pt: "Manter desativado",
+            it: "Mantieni disattivato",
+            ja: "オフのままにする",
+            zh: "保持关闭"
         )
     }
 

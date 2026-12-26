@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if Bundle.main.bundleURL.pathExtension == "app" {
             DockSettings.shared.migrateLegacyLaunchAgentIfNeeded()
+            DockSettings.shared.recoverLaunchAtLoginIfNeeded()
         }
 
         setupStatusItem()
@@ -787,6 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleLaunchAtLogin() {
         DockSettings.shared.launchAtLogin.toggle()
+        PreferencesWindowController.shared.refreshIfVisible()
     }
 
     @objc private func selectAppLanguage(_ sender: NSMenuItem) {

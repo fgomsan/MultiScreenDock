@@ -1142,6 +1142,45 @@ enum L10n {
         )
     }
 
+    static var loginItemRecoveryTitle: String {
+        tr(
+            en: "Launch at Login Needs Re-Approval",
+            es: "El inicio automático requiere reactivación",
+            fr: "Ouverture à la connexion à réactiver",
+            de: "Anmeldeobjekt muss erneut erlaubt werden",
+            pt: "Iniciar com o Mac precisa de reaprovação",
+            it: "Apertura al login da riattivare",
+            ja: "「ログイン時に開く」の再許可が必要です",
+            zh: "需要重新批准“登录时自动打开”"
+        )
+    }
+
+    static var loginItemRecoveryMessage: String {
+        tr(
+            en: "macOS reset MultiScreenDock’s Login Item after a recent system or app update, so it could not re-enable automatically.\n\nOpen System Settings → General → Login Items & Extensions and enable MultiScreenDock so it starts automatically next time you log in.",
+            es: "macOS ha restablecido el elemento de inicio de MultiScreenDock tras una actualización del sistema o de la app y no se pudo reactivar automáticamente.\n\nAbre Ajustes del Sistema → General → Ítems de inicio y extensiones y activa MultiScreenDock para que se inicie solo al arrancar sesión.",
+            fr: "macOS a réinitialisé l’élément d’ouverture de MultiScreenDock après une mise à jour du système ou de l’app, empêchant sa réactivation automatique.\n\nOuvrez Réglages Système → Général → Ouverture et extensions et activez MultiScreenDock pour qu’il se lance automatiquement à la connexion.",
+            de: "macOS hat das Anmeldeobjekt von MultiScreenDock nach einem System- oder App-Update zurückgesetzt, sodass es nicht automatisch wieder aktiviert werden konnte.\n\nÖffne Systemeinstellungen → Allgemein → Anmeldeobjekte & Erweiterungen und aktiviere MultiScreenDock für den automatischen Start.",
+            pt: "O macOS redefiniu o item de início do MultiScreenDock após uma atualização do sistema ou do app, impedindo a reativação automática.\n\nAbra Ajustes do Sistema → Geral → Itens de Início e Extensões e ative o MultiScreenDock para que ele abra automaticamente ao iniciar sessão.",
+            it: "macOS ha reimpostato l’elemento di login di MultiScreenDock dopo un aggiornamento di sistema o dell’app e non è stato possibile riattivarlo automaticamente.\n\nApri Impostazioni di Sistema → Generali → Elementi login ed estensioni e attiva MultiScreenDock per avviarlo automaticamente al login.",
+            ja: "最近のmacOSまたはアプリのアップデートにより、MultiScreenDockのログイン項目がリセットされ、自動的に再登録できませんでした。\n\nシステム設定 → 一般 → ログイン項目と機能拡張 を開き、MultiScreenDock を有効にすると次回ログイン時から自動起動します。",
+            zh: "近期的 macOS 或应用更新重置了 MultiScreenDock 的登录项，导致无法自动重新启用。\n\n请打开系统设置 → 通用 → 登录项与扩展，重新启用 MultiScreenDock，以便下次登录时自动启动。"
+        )
+    }
+
+    static var openLoginItemsSettingsBtn: String {
+        tr(
+            en: "Open Login Items Settings",
+            es: "Abrir Ajustes de Inicio",
+            fr: "Ouvrir les réglages d’ouverture",
+            de: "Anmeldeobjekte öffnen",
+            pt: "Abrir Itens de Início",
+            it: "Apri Impostazioni Login",
+            ja: "ログイン項目の設定を開く",
+            zh: "打开登录项设置"
+        )
+    }
+
     // MARK: - Feedback & Updates (v1.3.5)
     static var suggestImprovement: String {
         tr(

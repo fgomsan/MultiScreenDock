@@ -4730,6 +4730,432 @@ func testV1140OpeningBounceAnimationAndSettings() {
            "All 8 languages must provide distinct translations for L10n.animateOpeningApplications")
 }
 
+// MARK: - v1.14.1 SMAppService Launch at Login Recovery Tests
+
+func testV1141LoginItemRecoveryStateMachineAndLocalization() {
+    let build2731 = "Version 27.3.1 (Build 26D100)"
+    let build2740 = "Version 27.4.0 (Build 26E200)"
+
+    // 1. Exact System Settings Login Items deep link
+    expect(
+        DockSettings.loginItemsSettingsURL.absoluteString == "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+        "loginItemsSettingsURL must target macOS Login Items System Settings extension"
+    )
+
+    // 2. Non-.app bundle must never bootstrap, register, or prompt
+    for status in [LoginItemServiceStatus.notRegistered, .enabled, .requiresApproval, .notFound] {
+        let d = LoginItemRecoveryEvaluator.evaluateStartup(
+            isRunningFromAppBundle: false,
+            storedDesired: nil,
+            currentStatus: status,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        )
+        expect(d.bootstrapDesiredToPersist == nil && d.action == .noAction,
+               "Non-.app bundle must skip bootstrap and recovery for status \(status)")
+    }
+
+    // 3. Pure state machine bootstrapping when storedDesired == nil
+    let bootEnabled = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: nil,
+        currentStatus: .enabled,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(bootEnabled.bootstrapDesiredToPersist == true && bootEnabled.action == .noAction,
+           "First check with status == .enabled must bootstrap desired=true silently without prompting")
+
+    let bootNotReg = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: nil,
+        currentStatus: .notRegistered,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(bootNotReg.bootstrapDesiredToPersist == false && bootNotReg.action == .noAction,
+           "First check with status == .notRegistered must bootstrap desired=false without auto-registering")
+
+    let bootReqApproval = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: nil,
+        currentStatus: .requiresApproval,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(bootReqApproval.bootstrapDesiredToPersist == false && bootReqApproval.action == .noAction,
+           "First check with status == .requiresApproval must bootstrap desired=false and never nag")
+
+    let bootNotFound = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: nil,
+        currentStatus: .notFound,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(bootNotFound.bootstrapDesiredToPersist == false && bootNotFound.action == .noAction,
+           "First check with status == .notFound must bootstrap desired=false without prompting")
+
+    // 4. desired == false must NEVER register or prompt under any status
+    for status in [LoginItemServiceStatus.notRegistered, .enabled, .requiresApproval, .notFound] {
+        let d = LoginItemRecoveryEvaluator.evaluateStartup(
+            isRunningFromAppBundle: true,
+            storedDesired: false,
+            currentStatus: status,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        )
+        expect(d.bootstrapDesiredToPersist == nil && d.action == .noAction,
+               "desired=false must never act or prompt for status \(status)")
+    }
+
+    // 5. desired == true transitions across all 4 statuses + OS build throttling
+    let dEnabled = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .enabled,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(dEnabled.bootstrapDesiredToPersist == nil && dEnabled.action == .noAction,
+           "desired=true with .enabled must take no action and never prompt")
+
+    let dNotFound = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .notFound,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(dNotFound.action == .noAction,
+           "desired=true with .notFound must not show false-positive prompts")
+
+    let dNotReg = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .notRegistered,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(dNotReg.action == .attemptSilentRegister,
+           "desired=true with .notRegistered must attempt silent re-registration")
+
+    let dReqFirst = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .requiresApproval,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: nil
+    )
+    expect(dReqFirst.action == .promptUserToApprove(osBuildToRecord: build2731),
+           "desired=true with .requiresApproval must prompt once on a new OS build")
+
+    let dReqSameBuild = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .requiresApproval,
+        currentOSBuild: build2731,
+        lastPromptedOSBuild: build2731
+    )
+    expect(dReqSameBuild.action == .noAction,
+           "desired=true with .requiresApproval must not prompt twice on the same OS build")
+
+    let dReqNewBuild = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .requiresApproval,
+        currentOSBuild: build2740,
+        lastPromptedOSBuild: build2731
+    )
+    expect(dReqNewBuild.action == .promptUserToApprove(osBuildToRecord: build2740),
+           "desired=true with .requiresApproval must prompt once again after upgrading to a new OS build")
+
+    let dEmptyBuild = LoginItemRecoveryEvaluator.evaluateStartup(
+        isRunningFromAppBundle: true,
+        storedDesired: true,
+        currentStatus: .requiresApproval,
+        currentOSBuild: "   ",
+        lastPromptedOSBuild: nil
+    )
+    expect(dEmptyBuild.action == .noAction,
+           "Empty/whitespace OS build string must not trigger unthrottled prompts")
+
+    // 6. Post-silent-registration evaluation transitions
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: false,
+            postAttemptStatus: .enabled,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        ) == .recoveredSilently,
+        "Successful silent register resulting in .enabled must report .recoveredSilently without prompting"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: true,
+            postAttemptStatus: .enabled,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        ) == .recoveredSilently,
+        "If status is already .enabled after register attempt, must never prompt even if an error was thrown"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: false,
+            postAttemptStatus: .requiresApproval,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        ) == .promptUser(osBuildToRecord: build2731),
+        "Silent register ending in .requiresApproval must prompt once on current OS build"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: true,
+            postAttemptStatus: .notRegistered,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        ) == .promptUser(osBuildToRecord: build2731),
+        "Failed silent register throwing error must prompt once on current OS build"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: false,
+            postAttemptStatus: .notRegistered,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: nil
+        ) == .promptUser(osBuildToRecord: build2731),
+        "Silent register leaving status .notRegistered must prompt once on current OS build"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: true,
+            postAttemptStatus: .notRegistered,
+            currentOSBuild: build2731,
+            lastPromptedOSBuild: build2731
+        ) == .suppressedAlreadyPromptedForOSBuild,
+        "Failed silent register must suppress duplicate prompt on the same OS build"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+            didThrowError: true,
+            postAttemptStatus: .notRegistered,
+            currentOSBuild: build2740,
+            lastPromptedOSBuild: build2731
+        ) == .promptUser(osBuildToRecord: build2740),
+        "Failed silent register on a newer OS build must prompt once for the new build"
+    )
+
+    // 7. End-to-end DockSettings persistence, bootstrap, seamless recovery, throttling & toggles in isolated UserDefaults
+    let suiteName = "io.github.fgomsan.MultiScreenDock.tests.v1141.\(UUID().uuidString)"
+    if let suite = UserDefaults(suiteName: suiteName) {
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        let settings = DockSettings(defaults: suite)
+        expect(settings.launchAtLoginDesiredStored == nil,
+               "Fresh UserDefaults must start with nil launchAtLoginDesiredStored so bootstrap can run")
+
+        // 7a. Running outside .app skips without writing defaults
+        let nonAppOutcome = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: false,
+            osBuild: build2731,
+            statusProvider: { .enabled },
+            registerHandler: { expect(false, "Must not register outside .app") },
+            promptHandler: { expect(false, "Must not prompt outside .app") }
+        )
+        expect(nonAppOutcome == .skippedNotAppBundle && settings.launchAtLoginDesiredStored == nil,
+               "Non-.app launch must return .skippedNotAppBundle and leave stored intent untouched")
+
+        // 7b. Existing user already enabled -> bootstraps desired=true automatically without re-toggling
+        var registerCalls = 0
+        var promptCalls = 0
+        let bootOutcome = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { .enabled },
+            registerHandler: { registerCalls += 1 },
+            promptHandler: { promptCalls += 1 }
+        )
+        expect(bootOutcome == .noActionNeeded && settings.launchAtLoginDesiredStored == true && registerCalls == 0 && promptCalls == 0,
+               "Existing .enabled user must bootstrap desired=true with 0 register calls and 0 prompts")
+
+        // 7c. macOS update silently drops registration to .notRegistered -> silent register recovers seamlessly!
+        var simulatedStatus: LoginItemServiceStatus = .notRegistered
+        let recoveryOutcome = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { simulatedStatus },
+            registerHandler: {
+                registerCalls += 1
+                simulatedStatus = .enabled
+            },
+            promptHandler: { promptCalls += 1 }
+        )
+        expect(recoveryOutcome == .recoveredSilently && registerCalls == 1 && promptCalls == 0 && simulatedStatus == .enabled,
+               "Dropped Login Item after macOS update must recover silently with 1 register call and 0 alerts")
+
+        // 7d. Next update causes silent register to fail -> prompts ONCE on build2731, suppresses repeat launch, prompts again on build2740
+        enum MockSMError: Error { case denied }
+        simulatedStatus = .notRegistered
+        let failFirst = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { simulatedStatus },
+            registerHandler: {
+                registerCalls += 1
+                throw MockSMError.denied
+            },
+            promptHandler: { promptCalls += 1 }
+        )
+        expect(failFirst == .promptedUser && promptCalls == 1 && settings.lastLoginItemRecoveryPromptOSBuild == build2731,
+               "Failed recovery must prompt once and record current OS build")
+
+        let failRepeatSameBuild = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { simulatedStatus },
+            registerHandler: {
+                registerCalls += 1
+                throw MockSMError.denied
+            },
+            promptHandler: { promptCalls += 1 }
+        )
+        expect(failRepeatSameBuild == .suppressedAlreadyPromptedForOSBuild && promptCalls == 1,
+               "Second startup on the same OS build must suppress duplicate alert")
+
+        let reqApprovalSameBuild = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { .requiresApproval },
+            registerHandler: { expect(false, "Must not register when status is .requiresApproval") },
+            promptHandler: { promptCalls += 1 }
+        )
+        expect(reqApprovalSameBuild == .noActionNeeded && promptCalls == 1,
+               ".requiresApproval on an already-prompted OS build must not spam the user")
+
+        let reqApprovalNewBuild = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2740,
+            statusProvider: { .requiresApproval },
+            registerHandler: { expect(false, "Must not register when status is .requiresApproval") },
+            promptHandler: { promptCalls += 1 }
+        )
+        expect(reqApprovalNewBuild == .promptedUser && promptCalls == 2 && settings.lastLoginItemRecoveryPromptOSBuild == build2740,
+               ".requiresApproval on a new OS build must prompt once and update stored OS build")
+
+        // 7e. Explicit toggle OFF updates desired=false, skips unregister when already .notRegistered, and suppresses recovery
+        var unregisterCalls = 0
+        let toggleOffWhenDropped = settings.setLaunchAtLogin(
+            false,
+            statusProvider: { .notRegistered },
+            registerHandler: { expect(false, "Must not register on OFF") },
+            unregisterHandler: { unregisterCalls += 1 },
+            openSettingsHandler: { expect(false, "Must not open settings on OFF") },
+            errorHandler: { _ in expect(false, "Must not error when turning OFF already-dropped item") }
+        )
+        expect(toggleOffWhenDropped && settings.launchAtLoginDesiredStored == false && unregisterCalls == 0,
+               "Toggling Launch at Login OFF when .notRegistered must persist desired=false without spurious unregister")
+
+        // Reload DockSettings from same suite to verify persistence
+        let reloaded = DockSettings(defaults: suite)
+        expect(reloaded.launchAtLoginDesiredStored == false && reloaded.launchAtLoginDesired == false,
+               "launchAtLoginDesired=false must persist across DockSettings reloads")
+
+        let afterOffOutcome = reloaded.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: "Version 28.0.0 (Build 27A1)",
+            statusProvider: { .notRegistered },
+            registerHandler: { expect(false, "Must never auto-register when desired=false") },
+            promptHandler: { expect(false, "Must never prompt when desired=false") }
+        )
+        expect(afterOffOutcome == .noActionNeeded,
+               "After user disables Launch at Login, future launches must never register or prompt")
+
+        // 7f. Explicit toggle ON persists desired=true and opens Login Items settings when status becomes .requiresApproval
+        var openedSettingsCount = 0
+        var toggleRegCalls = 0
+        let toggleOnApproval = reloaded.setLaunchAtLogin(
+            true,
+            statusProvider: { .requiresApproval },
+            registerHandler: { toggleRegCalls += 1 },
+            unregisterHandler: { expect(false, "Must not unregister on ON") },
+            openSettingsHandler: { openedSettingsCount += 1 },
+            errorHandler: { _ in expect(false, "Must not error on requiresApproval") }
+        )
+        expect(toggleOnApproval && reloaded.launchAtLoginDesiredStored == true && toggleRegCalls == 1 && openedSettingsCount == 1,
+               "Toggling Launch at Login ON must persist desired=true and open Login Items settings if approval is required")
+
+        // 7g. Explicit toggle OFF when .enabled calls unregister and persists desired=false
+        let toggleOffWhenEnabled = reloaded.setLaunchAtLogin(
+            false,
+            statusProvider: { .enabled },
+            registerHandler: { expect(false, "Must not register on OFF") },
+            unregisterHandler: { unregisterCalls += 1 },
+            openSettingsHandler: { expect(false, "Must not open settings on OFF") },
+            errorHandler: { _ in expect(false, "Must not error on valid unregister") }
+        )
+        expect(toggleOffWhenEnabled && reloaded.launchAtLoginDesiredStored == false && unregisterCalls == 1,
+               "Toggling Launch at Login OFF when .enabled must call unregister and persist desired=false")
+    } else {
+        expect(false, "Failed to allocate isolated UserDefaults suite for v1.14.1 tests")
+    }
+
+    // 7h. Fresh new-user suite with .notRegistered bootstraps desired=false and never prompts
+    let freshSuiteName = "io.github.fgomsan.MultiScreenDock.tests.v1141.fresh.\(UUID().uuidString)"
+    if let freshSuite = UserDefaults(suiteName: freshSuiteName) {
+        defer { freshSuite.removePersistentDomain(forName: freshSuiteName) }
+        let freshSettings = DockSettings(defaults: freshSuite)
+        let outcome = freshSettings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { .notRegistered },
+            registerHandler: { expect(false, "Fresh user must not auto-register") },
+            promptHandler: { expect(false, "Fresh user must not be prompted") }
+        )
+        expect(outcome == .noActionNeeded && freshSettings.launchAtLoginDesiredStored == false,
+               "Fresh user with .notRegistered must bootstrap desired=false cleanly")
+    } else {
+        expect(false, "Failed to allocate fresh isolated UserDefaults suite for v1.14.1 tests")
+    }
+
+    // 8. All 8 languages localized for Login Item recovery alert + checkbox badge width fit check
+    let prevOverride = L10n.overrideLanguageForTesting
+    defer { L10n.overrideLanguageForTesting = prevOverride }
+    let checkboxTextBudget = PreferencesWindowController.fixedWidth - 36 - 32 - 24 // 508 pt
+    let checkboxFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+
+    var titles = Set<String>()
+    var messages = Set<String>()
+    var openBtns = Set<String>()
+    var laterBtns = Set<String>()
+
+    for lang in AppLanguage.allCases where lang != .system {
+        L10n.overrideLanguageForTesting = lang
+        let title = L10n.loginItemRecoveryTitle
+        let message = L10n.loginItemRecoveryMessage
+        let openBtn = L10n.openLoginItemsSettingsBtn
+        let laterBtn = L10n.laterButton
+
+        expect(!title.isEmpty && !message.isEmpty && !openBtn.isEmpty && !laterBtn.isEmpty,
+               "All Login Item recovery alert strings must be non-empty for \(lang.rawValue)")
+        expect(message.contains("MultiScreenDock"),
+               "Login Item recovery message for \(lang.rawValue) must reference MultiScreenDock clearly")
+
+        titles.insert(title)
+        messages.insert(message)
+        openBtns.insert(openBtn)
+        laterBtns.insert(laterBtn)
+
+        let combinedCheckboxTitle = "\(L10n.launchAtLogin)\(L10n.loginItemRequiresApprovalBadge)"
+        let renderedWidth = ceil((combinedCheckboxTitle as NSString).size(withAttributes: [.font: checkboxFont]).width)
+        expect(renderedWidth <= checkboxTextBudget,
+               "Launch at Login checkbox with approval badge for \(lang.rawValue) ('\(combinedCheckboxTitle)', \(renderedWidth) pt) must fit inside \(checkboxTextBudget) pt")
+    }
+    expect(titles.count == 8, "All 8 languages must have distinct loginItemRecoveryTitle translations")
+    expect(messages.count == 8, "All 8 languages must have distinct loginItemRecoveryMessage translations")
+    expect(openBtns.count == 8, "All 8 languages must have distinct openLoginItemsSettingsBtn translations")
+    expect(laterBtns.count == 8, "All 8 languages must have distinct laterButton translations")
+}
+
 @main
 struct TestRunner {
     @MainActor
@@ -4767,6 +5193,7 @@ struct TestRunner {
         testV1122PreviewDeduplicationAndMinimizedThumbnails()
         testV1130AppSpecificRightClickContextMenu()
         testV1140OpeningBounceAnimationAndSettings()
+        testV1141LoginItemRecoveryStateMachineAndLocalization()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

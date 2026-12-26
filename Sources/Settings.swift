@@ -163,6 +163,8 @@ final class DockSettings {
         static let showWindowPreviewsOnHover = "showWindowPreviewsOnHover"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
         static let didMigrateFullScreenDefaultV143 = "didMigrateFullScreenDefaultV143"
+        static let launchAtLoginDesired = "launchAtLoginDesired"
+        static let lastLoginItemRecoveryPromptOSBuild = "lastLoginItemRecoveryPromptOSBuild"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -934,19 +936,150 @@ final class DockSettings {
         }
     }
 
-    // MARK: - Launch at Login (SMAppService on macOS 13+ with Legacy LaunchAgent Migration)
+    // MARK: - Launch at Login (SMAppService on macOS 13+ with Post-Update Recovery)
+
+    static let loginItemsSettingsURL = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!
+
+    private static var isShowingLoginItemRecoveryAlert = false
 
     private var legacyLaunchAgentURL: URL {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return home.appendingPathComponent("Library/LaunchAgents/\(Self.launchAgentLabel).plist")
     }
 
+    /// Raw stored user intent (`nil` when never bootstrapped or explicitly toggled yet).
+    var launchAtLoginDesiredStored: Bool? {
+        defaults.object(forKey: Keys.launchAtLoginDesired) as? Bool
+    }
+
+    var launchAtLoginDesired: Bool {
+        get { launchAtLoginDesiredStored ?? false }
+        set { defaults.set(newValue, forKey: Keys.launchAtLoginDesired) }
+    }
+
+    var lastLoginItemRecoveryPromptOSBuild: String? {
+        get { defaults.string(forKey: Keys.lastLoginItemRecoveryPromptOSBuild) }
+        set {
+            if let value = newValue, !value.isEmpty {
+                defaults.set(value, forKey: Keys.lastLoginItemRecoveryPromptOSBuild)
+            } else {
+                defaults.removeObject(forKey: Keys.lastLoginItemRecoveryPromptOSBuild)
+            }
+        }
+    }
+
     func migrateLegacyLaunchAgentIfNeeded() {
+        guard !Self.effectiveIsSandboxed else { return }
         let fm = FileManager.default
         guard fm.fileExists(atPath: legacyLaunchAgentURL.path) else { return }
         try? fm.removeItem(at: legacyLaunchAgentURL)
+        launchAtLoginDesired = true
         if SMAppService.mainApp.status != .enabled {
             try? SMAppService.mainApp.register()
+        }
+    }
+
+    static func openLoginItemsSystemSettings() {
+        if !NSWorkspace.shared.open(loginItemsSettingsURL) {
+            SMAppService.openSystemSettingsLoginItems()
+        }
+    }
+
+    static func presentLoginItemRecoveryAlert() {
+        let presentBlock = {
+            guard !isShowingLoginItemRecoveryAlert else { return }
+            guard SMAppService.mainApp.status != .enabled else { return }
+            isShowingLoginItemRecoveryAlert = true
+            defer { isShowingLoginItemRecoveryAlert = false }
+
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = L10n.loginItemRecoveryTitle
+            alert.informativeText = L10n.loginItemRecoveryMessage
+            alert.addButton(withTitle: L10n.openLoginItemsSettingsBtn)
+            alert.addButton(withTitle: L10n.laterButton)
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                openLoginItemsSystemSettings()
+            }
+        }
+        if Thread.isMainThread {
+            presentBlock()
+        } else {
+            DispatchQueue.main.async(execute: presentBlock)
+        }
+    }
+
+    /// Startup Launch-at-Login recovery invoked when running from a `.app` bundle.
+    /// Bootstraps `launchAtLoginDesired` safely on first check from `SMAppService.mainApp.status == .enabled`,
+    /// silently attempts one `SMAppService.mainApp.register()` if macOS dropped the Login Item after an update,
+    /// and shows at most one guided alert per macOS build if manual approval is required or re-registration fails.
+    @discardableResult
+    func recoverLaunchAtLoginIfNeeded(
+        isAppBundle: Bool = (Bundle.main.bundleURL.pathExtension == "app"),
+        osBuild: String = ProcessInfo.processInfo.operatingSystemVersionString,
+        statusProvider: () -> LoginItemServiceStatus = { LoginItemServiceStatus(smStatus: SMAppService.mainApp.status) },
+        registerHandler: () throws -> Void = { try SMAppService.mainApp.register() },
+        promptHandler: (() -> Void)? = nil
+    ) -> LoginItemRecoveryOutcome {
+        guard isAppBundle else { return .skippedNotAppBundle }
+
+        let currentStatus = statusProvider()
+        let decision = LoginItemRecoveryEvaluator.evaluateStartup(
+            isRunningFromAppBundle: true,
+            storedDesired: launchAtLoginDesiredStored,
+            currentStatus: currentStatus,
+            currentOSBuild: osBuild,
+            lastPromptedOSBuild: lastLoginItemRecoveryPromptOSBuild
+        )
+
+        if let bootstrapped = decision.bootstrapDesiredToPersist {
+            launchAtLoginDesired = bootstrapped
+        }
+
+        let triggerPrompt: (String) -> Void = { buildToRecord in
+            self.lastLoginItemRecoveryPromptOSBuild = buildToRecord
+            if let customPrompt = promptHandler {
+                customPrompt()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    Self.presentLoginItemRecoveryAlert()
+                }
+            }
+        }
+
+        switch decision.action {
+        case .noAction:
+            return .noActionNeeded
+
+        case .promptUserToApprove(let buildToRecord):
+            triggerPrompt(buildToRecord)
+            return .promptedUser
+
+        case .attemptSilentRegister:
+            var didThrow = false
+            do {
+                try registerHandler()
+            } catch {
+                didThrow = true
+            }
+            let postStatus = statusProvider()
+            let postOutcome = LoginItemRecoveryEvaluator.evaluateAfterSilentRegisterAttempt(
+                didThrowError: didThrow,
+                postAttemptStatus: postStatus,
+                currentOSBuild: osBuild,
+                lastPromptedOSBuild: lastLoginItemRecoveryPromptOSBuild
+            )
+            switch postOutcome {
+            case .recoveredSilently:
+                return .recoveredSilently
+            case .promptUser(let buildToRecord):
+                triggerPrompt(buildToRecord)
+                return .promptedUser
+            case .suppressedAlreadyPromptedForOSBuild:
+                return .suppressedAlreadyPromptedForOSBuild
+            }
         }
     }
 
@@ -954,26 +1087,42 @@ final class DockSettings {
         SMAppService.mainApp.status == .requiresApproval
     }
 
-    var launchAtLogin: Bool {
-        get {
-            let status = SMAppService.mainApp.status
-            return status == .enabled || status == .requiresApproval
-        }
-        set {
+    @discardableResult
+    func setLaunchAtLogin(
+        _ enabled: Bool,
+        statusProvider: () -> LoginItemServiceStatus = { LoginItemServiceStatus(smStatus: SMAppService.mainApp.status) },
+        registerHandler: () throws -> Void = { try SMAppService.mainApp.register() },
+        unregisterHandler: () throws -> Void = { try SMAppService.mainApp.unregister() },
+        openSettingsHandler: () -> Void = { DockSettings.openLoginItemsSystemSettings() },
+        errorHandler: ((Error) -> Void)? = nil
+    ) -> Bool {
+        launchAtLoginDesired = enabled
+
+        if !Self.effectiveIsSandboxed {
             let fm = FileManager.default
             if fm.fileExists(atPath: legacyLaunchAgentURL.path) {
                 try? fm.removeItem(at: legacyLaunchAgentURL)
             }
-            do {
-                if newValue {
-                    try SMAppService.mainApp.register()
-                    if SMAppService.mainApp.status == .requiresApproval {
-                        SMAppService.openSystemSettingsLoginItems()
-                    }
-                } else {
-                    try SMAppService.mainApp.unregister()
+        }
+
+        do {
+            if enabled {
+                try registerHandler()
+                if statusProvider() == .requiresApproval {
+                    openSettingsHandler()
                 }
-            } catch {
+            } else if statusProvider() != .notRegistered {
+                try unregisterHandler()
+            }
+            return true
+        } catch {
+            if enabled && statusProvider() == .requiresApproval {
+                openSettingsHandler()
+                return true
+            }
+            if let errorHandler = errorHandler {
+                errorHandler(error)
+            } else {
                 NSSound.beep()
                 NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()
@@ -983,6 +1132,139 @@ final class DockSettings {
                 alert.addButton(withTitle: L10n.okBtn)
                 alert.runModal()
             }
+            return false
         }
+    }
+
+    var launchAtLogin: Bool {
+        get {
+            let status = SMAppService.mainApp.status
+            return status == .enabled || status == .requiresApproval
+        }
+        set {
+            setLaunchAtLogin(newValue)
+        }
+    }
+}
+
+// MARK: - Pure Login Item Recovery State Machine (v1.14.1)
+
+enum LoginItemServiceStatus: Equatable {
+    case notRegistered
+    case enabled
+    case requiresApproval
+    case notFound
+
+    init(smStatus: SMAppService.Status) {
+        switch smStatus {
+        case .notRegistered:
+            self = .notRegistered
+        case .enabled:
+            self = .enabled
+        case .requiresApproval:
+            self = .requiresApproval
+        case .notFound:
+            self = .notFound
+        @unknown default:
+            self = .notFound
+        }
+    }
+}
+
+enum LoginItemRecoveryOutcome: Equatable {
+    case skippedNotAppBundle
+    case noActionNeeded
+    case recoveredSilently
+    case promptedUser
+    case suppressedAlreadyPromptedForOSBuild
+}
+
+enum LoginItemRecoveryEvaluator {
+    enum StartupAction: Equatable {
+        case noAction
+        case attemptSilentRegister
+        case promptUserToApprove(osBuildToRecord: String)
+    }
+
+    struct StartupDecision: Equatable {
+        let bootstrapDesiredToPersist: Bool?
+        let action: StartupAction
+    }
+
+    enum PostRegisterOutcome: Equatable {
+        case recoveredSilently
+        case promptUser(osBuildToRecord: String)
+        case suppressedAlreadyPromptedForOSBuild
+    }
+
+    static func normalizedOSBuild(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func shouldPromptForOSBuild(currentOSBuild: String, lastPromptedOSBuild: String?) -> Bool {
+        let build = normalizedOSBuild(currentOSBuild)
+        guard !build.isEmpty else { return false }
+        let previous = lastPromptedOSBuild.map(normalizedOSBuild)
+        return previous != build
+    }
+
+    static func evaluateStartup(
+        isRunningFromAppBundle: Bool,
+        storedDesired: Bool?,
+        currentStatus: LoginItemServiceStatus,
+        currentOSBuild: String,
+        lastPromptedOSBuild: String?
+    ) -> StartupDecision {
+        guard isRunningFromAppBundle else {
+            return StartupDecision(bootstrapDesiredToPersist: nil, action: .noAction)
+        }
+
+        let bootstrapToPersist: Bool?
+        let desired: Bool
+        if let stored = storedDesired {
+            bootstrapToPersist = nil
+            desired = stored
+        } else {
+            let inferred = (currentStatus == .enabled)
+            bootstrapToPersist = inferred
+            desired = inferred
+        }
+
+        guard desired else {
+            return StartupDecision(bootstrapDesiredToPersist: bootstrapToPersist, action: .noAction)
+        }
+
+        switch currentStatus {
+        case .enabled, .notFound:
+            return StartupDecision(bootstrapDesiredToPersist: bootstrapToPersist, action: .noAction)
+
+        case .notRegistered:
+            return StartupDecision(bootstrapDesiredToPersist: bootstrapToPersist, action: .attemptSilentRegister)
+
+        case .requiresApproval:
+            if shouldPromptForOSBuild(currentOSBuild: currentOSBuild, lastPromptedOSBuild: lastPromptedOSBuild) {
+                return StartupDecision(
+                    bootstrapDesiredToPersist: bootstrapToPersist,
+                    action: .promptUserToApprove(osBuildToRecord: normalizedOSBuild(currentOSBuild))
+                )
+            }
+            return StartupDecision(bootstrapDesiredToPersist: bootstrapToPersist, action: .noAction)
+        }
+    }
+
+    static func evaluateAfterSilentRegisterAttempt(
+        didThrowError: Bool,
+        postAttemptStatus: LoginItemServiceStatus,
+        currentOSBuild: String,
+        lastPromptedOSBuild: String?
+    ) -> PostRegisterOutcome {
+        if postAttemptStatus == .enabled {
+            return .recoveredSilently
+        }
+        _ = didThrowError
+        if shouldPromptForOSBuild(currentOSBuild: currentOSBuild, lastPromptedOSBuild: lastPromptedOSBuild) {
+            return .promptUser(osBuildToRecord: normalizedOSBuild(currentOSBuild))
+        }
+        return .suppressedAlreadyPromptedForOSBuild
     }
 }

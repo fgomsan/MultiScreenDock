@@ -1789,7 +1789,9 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         nativeAutohideCheckbox.title = L10n.hideNativeDock
         nativeAutohideCheckbox.state = s.isNativeDockAutohideEnabled ? .on : .off
 
-        launchAtLoginCheckbox.title = L10n.launchAtLogin
+        launchAtLoginCheckbox.title = s.launchAtLoginRequiresApproval
+            ? "\(L10n.launchAtLogin)\(L10n.loginItemRequiresApprovalBadge)"
+            : L10n.launchAtLogin
         launchAtLoginCheckbox.state = s.launchAtLogin ? .on : .off
 
         showMenuBarIconCheckbox.title = L10n.showMenuBarIcon

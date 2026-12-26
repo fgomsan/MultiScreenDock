@@ -139,7 +139,8 @@ final class DockSettings {
 
     private(set) var hasPendingLegacyCleanup: Bool = false
     private(set) var lastLegacyCleanupErrorDescription: String?
-    private var lastLegacyCleanupAttemptTimestamp: CFAbsoluteTime = 0
+    private var legacyCleanupBackoffStep: Int = 0
+    private var nextLegacyCleanupEligibleTimestamp: CFAbsoluteTime = 0
 
     private enum Keys {
         static let visibilityMode = "visibilityMode"
@@ -1007,10 +1008,27 @@ final class DockSettings {
         )
     }
 
+    enum LegacyLaunchAgentRemovalError: Error, Equatable {
+        case stillPresentAfterRemoval
+    }
+
     enum LegacyLaunchAgentRemovalResult {
         case absent
         case removed
         case failed(Error)
+    }
+
+    private func resetLegacyCleanupTracking() {
+        hasPendingLegacyCleanup = false
+        lastLegacyCleanupErrorDescription = nil
+        legacyCleanupBackoffStep = 0
+        nextLegacyCleanupEligibleTimestamp = 0
+    }
+
+    private func markPendingLegacyCleanup() {
+        hasPendingLegacyCleanup = true
+        legacyCleanupBackoffStep = 0
+        nextLegacyCleanupEligibleTimestamp = 0
     }
 
     func removeLegacyLaunchAgentIfPresent(
@@ -1020,8 +1038,7 @@ final class DockSettings {
         guard !Self.effectiveIsSandboxed,
               let legacyURL = legacyLaunchAgentURL,
               fileManager.fileExists(atPath: legacyURL.path) else {
-            hasPendingLegacyCleanup = false
-            lastLegacyCleanupErrorDescription = nil
+            resetLegacyCleanupTracking()
             return .absent
         }
         do {
@@ -1031,17 +1048,11 @@ final class DockSettings {
                 try fileManager.removeItem(at: legacyURL)
             }
             if fileManager.fileExists(atPath: legacyURL.path) {
-                let err = NSError(
-                    domain: NSPOSIXErrorDomain,
-                    code: Int(EIO),
-                    userInfo: [NSLocalizedDescriptionKey: "Legacy LaunchAgent plist still present after removal attempt."]
-                )
                 hasPendingLegacyCleanup = true
-                lastLegacyCleanupErrorDescription = err.localizedDescription
-                return .failed(err)
+                lastLegacyCleanupErrorDescription = nil
+                return .failed(LegacyLaunchAgentRemovalError.stillPresentAfterRemoval)
             }
-            hasPendingLegacyCleanup = false
-            lastLegacyCleanupErrorDescription = nil
+            resetLegacyCleanupTracking()
             return .removed
         } catch {
             hasPendingLegacyCleanup = true
@@ -1052,6 +1063,8 @@ final class DockSettings {
 
     /// Reconciles any lingering legacy LaunchAgent plist once modern `SMAppService` is confirmed `.enabled`
     /// (or when explicit intent is `.disabled`), preventing dual-launch overlap before the next reboot.
+    /// Applies progressive backoff (`5 s -> 15 s -> 60 s`) BEFORE filesystem or `SMAppService` queries on
+    /// non-forced periodic ticks; `force: true` (e.g. returning to Preferences) always runs immediately.
     @discardableResult
     func reconcilePendingLegacyCleanupIfModernEnabled(
         force: Bool = false,
@@ -1061,28 +1074,30 @@ final class DockSettings {
         legacyRemover: ((URL) throws -> Void)? = nil
     ) -> LegacyCleanupReconciliationResult {
         guard !Self.effectiveIsSandboxed, let legacyURL = legacyLaunchAgentURL else {
-            hasPendingLegacyCleanup = false
-            lastLegacyCleanupErrorDescription = nil
+            resetLegacyCleanupTracking()
             return .absent
         }
+
+        // R5-P3-01: Check progressive backoff BEFORE fileExists or SMAppService status queries on periodic ticks.
+        if !force && nextLegacyCleanupEligibleTimestamp > 0 && now < nextLegacyCleanupEligibleTimestamp {
+            return .throttled
+        }
+
         guard fileManager.fileExists(atPath: legacyURL.path) else {
-            hasPendingLegacyCleanup = false
-            lastLegacyCleanupErrorDescription = nil
+            resetLegacyCleanupTracking()
             return .absent
         }
 
         let liveStatus = statusProvider()
         guard liveStatus == .enabled || launchAtLoginIntent == .disabled else {
-            // Modern is not .enabled yet (e.g., .requiresApproval / .notRegistered): keep legacy plist intact until confirmed!
+            // Modern is not .enabled yet (e.g., .requiresApproval / .notRegistered): keep legacy plist intact and back off!
+            let delay = LoginItemRecoveryEvaluator.legacyCleanupBackoffInterval(attemptIndex: legacyCleanupBackoffStep)
+            legacyCleanupBackoffStep = min(legacyCleanupBackoffStep + 1, 2)
+            nextLegacyCleanupEligibleTimestamp = now + delay
             hasPendingLegacyCleanup = true
             return .preservedAwaitingModernEnabled
         }
 
-        if !force && lastLegacyCleanupErrorDescription != nil && (now - lastLegacyCleanupAttemptTimestamp) < 30.0 {
-            return .throttled
-        }
-
-        lastLegacyCleanupAttemptTimestamp = now
         if liveStatus == .enabled && launchAtLoginIntent == .unset {
             launchAtLoginIntent = .enabled
         }
@@ -1093,8 +1108,20 @@ final class DockSettings {
         case .removed:
             return .removed
         case .failed(let err):
-            return .failed(err.localizedDescription)
+            let delay = LoginItemRecoveryEvaluator.legacyCleanupBackoffInterval(attemptIndex: legacyCleanupBackoffStep)
+            legacyCleanupBackoffStep = min(legacyCleanupBackoffStep + 1, 2)
+            nextLegacyCleanupEligibleTimestamp = now + delay
+            let detail = Self.userFacingUnderlyingDetail(for: err) ?? ""
+            return .failed(detail)
         }
+    }
+
+    private static func userFacingUnderlyingDetail(for error: Error) -> String? {
+        if error is LegacyLaunchAgentRemovalError {
+            return nil
+        }
+        let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var currentLoginItemServiceStatus: LoginItemServiceStatus {
@@ -1233,6 +1260,22 @@ final class DockSettings {
                         fileManager: fileManager,
                         legacyStatusProvider: legacyStatusProvider
                     )
+                    let legacyPlistStillExists = !Self.effectiveIsSandboxed
+                        && self.legacyLaunchAgentURL != nil
+                        && fileManager.fileExists(atPath: self.legacyLaunchAgentURL!.path)
+                    // R5-P2-01: If a legacy LaunchAgent became authorized (.enabled) or modern transitioned to
+                    // .requiresApproval/.enabled during the 500 ms delay, arm reconciliation so periodic ticks
+                    // remove the legacy plist as soon as modern becomes .enabled (or immediately if already .enabled).
+                    if legacyPlistStillExists && (liveLegacyStatus == .enabled || liveStatus == .requiresApproval || liveStatus == .enabled) {
+                        self.markPendingLegacyCleanup()
+                        if liveStatus == .enabled {
+                            _ = self.reconcilePendingLegacyCleanupIfModernEnabled(
+                                force: true,
+                                statusProvider: statusProvider,
+                                fileManager: fileManager
+                            )
+                        }
+                    }
                     guard let validated = LoginItemRecoveryEvaluator.revalidateDeferredPrompt(
                         currentIntent: self.launchAtLoginIntent,
                         currentStatus: liveStatus,
@@ -1305,7 +1348,7 @@ final class DockSettings {
                 case .removed, .absent:
                     return .noActionNeeded
                 case .failed(let err):
-                    return .pendingLegacyCleanup(errorDescription: err.localizedDescription)
+                    return .pendingLegacyCleanup(errorDescription: Self.userFacingUnderlyingDetail(for: err) ?? "")
                 }
             }
 
@@ -1317,7 +1360,7 @@ final class DockSettings {
                     case .removed, .absent:
                         return .noActionNeeded
                     case .failed(let err):
-                        return .recoveredWithPendingLegacyCleanup(errorDescription: err.localizedDescription)
+                        return .recoveredWithPendingLegacyCleanup(errorDescription: Self.userFacingUnderlyingDetail(for: err) ?? "")
                     }
 
                 case .requiresApproval:
@@ -1325,12 +1368,12 @@ final class DockSettings {
                     // and suppress the generic "disabled in System Settings" alert while the legacy LaunchAgent is still active.
                     // Mark pending legacy cleanup so reconciliation deletes the legacy plist as soon as modern becomes .enabled.
                     launchAtLoginIntent = .enabled
-                    hasPendingLegacyCleanup = true
+                    markPendingLegacyCleanup()
                     return .legacyAgentActiveAwaitingModernApproval
 
                 case .notFound:
                     // Modern service unavailable: preserve working legacy LaunchAgent intact on disk!
-                    hasPendingLegacyCleanup = true
+                    markPendingLegacyCleanup()
                     return .serviceNotFound
 
                 case .notRegistered:
@@ -1351,24 +1394,24 @@ final class DockSettings {
                         case .removed, .absent:
                             return .recoveredSilently
                         case .failed(let err):
-                            return .recoveredWithPendingLegacyCleanup(errorDescription: err.localizedDescription)
+                            return .recoveredWithPendingLegacyCleanup(errorDescription: Self.userFacingUnderlyingDetail(for: err) ?? "")
                         }
 
                     case .requiresApproval:
                         // R3-P2-01 & R4-P2-01: Modern is NOT .enabled yet — preserve working legacy plist and suppress
                         // the generic "disabled" alert while the legacy agent keeps Launch at Login operational.
                         launchAtLoginIntent = .enabled
-                        hasPendingLegacyCleanup = true
+                        markPendingLegacyCleanup()
                         return .legacyAgentActiveAwaitingModernApproval
 
                     case .notFound:
                         // Preserve working legacy LaunchAgent intact on disk.
-                        hasPendingLegacyCleanup = true
+                        markPendingLegacyCleanup()
                         return .serviceNotFound
 
                     case .notRegistered:
                         // Modern registration failed: preserve working legacy LaunchAgent intact on disk!
-                        hasPendingLegacyCleanup = true
+                        markPendingLegacyCleanup()
                         let trimmedError = thrownMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
                         let preservedError = (didThrow && trimmedError?.isEmpty == false) ? trimmedError : nil
                         return .legacyMigrationIncompletePreservedLegacy(errorDescription: preservedError)
@@ -1394,8 +1437,10 @@ final class DockSettings {
 
         if hasLegacyPlist && currentStatus == .enabled {
             if case .failed(let err) = removeLegacyLaunchAgentIfPresent(fileManager: fileManager) {
-                return .recoveredWithPendingLegacyCleanup(errorDescription: err.localizedDescription)
+                return .recoveredWithPendingLegacyCleanup(errorDescription: Self.userFacingUnderlyingDetail(for: err) ?? "")
             }
+        } else if hasLegacyPlist && currentStatus == .requiresApproval {
+            markPendingLegacyCleanup()
         }
 
         switch decision.action {
@@ -1430,16 +1475,22 @@ final class DockSettings {
             case .recoveredSilently:
                 if hasLegacyPlist {
                     if case .failed(let err) = removeLegacyLaunchAgentIfPresent(fileManager: fileManager) {
-                        return .recoveredWithPendingLegacyCleanup(errorDescription: err.localizedDescription)
+                        return .recoveredWithPendingLegacyCleanup(errorDescription: Self.userFacingUnderlyingDetail(for: err) ?? "")
                     }
                 }
                 return .recoveredSilently
             case .serviceNotFound:
                 return .serviceNotFound
             case .schedulePrompt(let reason):
+                if hasLegacyPlist && postStatus == .requiresApproval {
+                    markPendingLegacyCleanup()
+                }
                 scheduleValidatedPrompt(reason)
                 return .scheduledPrompt(reason)
             case .suppressedAlreadyPromptedForOSBuild(let reason):
+                if hasLegacyPlist && postStatus == .requiresApproval {
+                    markPendingLegacyCleanup()
+                }
                 return .suppressedAlreadyPromptedForOSBuild(reason)
             }
         }
@@ -1447,6 +1498,13 @@ final class DockSettings {
 
     var launchAtLoginRequiresApproval: Bool {
         SMAppService.mainApp.status == .requiresApproval
+    }
+
+    static func alertTitle(for error: Error) -> String {
+        if let opErr = error as? LoginItemOperationError, case .legacyCleanupPending = opErr {
+            return L10n.loginItemLegacyCleanupTitle
+        }
+        return L10n.loginItemErrorTitle
     }
 
     private func presentOrDispatchLoginItemError(
@@ -1458,11 +1516,19 @@ final class DockSettings {
         if let errorHandler = errorHandler {
             errorHandler(error)
         } else {
-            NSSound.beep()
+            let isNonFatalLegacyCleanup: Bool
+            if let opErr = error as? LoginItemOperationError, case .legacyCleanupPending = opErr {
+                isNonFatalLegacyCleanup = true
+            } else {
+                isNonFatalLegacyCleanup = false
+            }
+            if !isNonFatalLegacyCleanup {
+                NSSound.beep()
+            }
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = L10n.loginItemErrorTitle
+            alert.alertStyle = isNonFatalLegacyCleanup ? .informational : .warning
+            alert.messageText = Self.alertTitle(for: error)
             alert.informativeText = error.localizedDescription
             if offerLoginItemsSettings {
                 alert.addButton(withTitle: L10n.openLoginItemsSettingsBtn)
@@ -1526,7 +1592,7 @@ final class DockSettings {
             }
 
             if let err = unregisterError ?? legacyRemovalError {
-                let wrapped = LoginItemOperationError.disableIncomplete(underlyingDetail: err.localizedDescription)
+                let wrapped = LoginItemOperationError.disableIncomplete(underlyingDetail: Self.userFacingUnderlyingDetail(for: err))
                 presentOrDispatchLoginItemError(
                     wrapped,
                     offerLoginItemsSettings: true,
@@ -1562,7 +1628,7 @@ final class DockSettings {
                 return true
             case .failed(let err):
                 presentOrDispatchLoginItemError(
-                    LoginItemOperationError.legacyCleanupPending(underlyingDetail: err.localizedDescription),
+                    LoginItemOperationError.legacyCleanupPending(underlyingDetail: Self.userFacingUnderlyingDetail(for: err)),
                     offerLoginItemsSettings: false,
                     openSettingsHandler: openSettingsHandler,
                     errorHandler: errorHandler
@@ -1575,7 +1641,7 @@ final class DockSettings {
             launchAtLoginIntent = .enabled
             if !Self.effectiveIsSandboxed, let legacyURL = legacyLaunchAgentURL,
                fileManager.fileExists(atPath: legacyURL.path) {
-                hasPendingLegacyCleanup = true
+                markPendingLegacyCleanup()
             }
             openSettingsHandler()
             return true
@@ -1744,6 +1810,17 @@ enum LoginItemRecoveryEvaluator {
     struct ValidatedDeferredPrompt: Equatable {
         let reason: LoginItemAlertReason
         let osBuildToRecord: String
+    }
+
+    static func legacyCleanupBackoffInterval(attemptIndex: Int) -> TimeInterval {
+        switch attemptIndex {
+        case ...0:
+            return 5.0
+        case 1:
+            return 15.0
+        default:
+            return 60.0
+        }
     }
 
     static func isAlreadyUnregisteredError(_ error: Error) -> Bool {

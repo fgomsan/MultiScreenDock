@@ -1246,6 +1246,19 @@ enum L10n {
         )
     }
 
+    static var loginItemLegacyCleanupTitle: String {
+        tr(
+            en: "Legacy Login Item Still Present",
+            es: "Ítem de inicio antiguo pendiente",
+            fr: "Ancien élément d’ouverture encore présent",
+            de: "Altes Anmeldeobjekt noch vorhanden",
+            pt: "Item de início antigo ainda presente",
+            it: "Vecchio elemento di login ancora presente",
+            ja: "古いログイン項目が残っています",
+            zh: "旧登录项仍然存在"
+        )
+    }
+
     static var loginItemLegacyCleanupPendingMessage: String {
         tr(
             en: "MultiScreenDock enabled Launch at Login, but could not remove the older LaunchAgent file automatically. It will retry cleanup automatically, or you can remove ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manually.",

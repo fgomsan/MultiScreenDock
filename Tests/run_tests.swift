@@ -5429,18 +5429,101 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                && sReqInit.hasPendingLegacyCleanup == true,
                "Initial modern .requiresApproval with active legacy plist must preserve legacy, mark pending cleanup, and suppress false 'disabled' alert (R3-P2-01, R4-P2-01)")
 
-        // Defense-in-depth: revalidateDeferredPrompt must also reject presenting while legacyStatus == .enabled
-        expect(
-            LoginItemRecoveryEvaluator.revalidateDeferredPrompt(
-                currentIntent: .enabled,
-                currentStatus: .requiresApproval,
-                legacyStatus: .enabled,
-                initialReason: .requiresApproval,
-                currentOSBuild: build2731,
-                lastPromptedOSBuild: nil
-            ) == nil,
-            "revalidateDeferredPrompt must suppress generic 'disabled' prompt whenever legacy LaunchAgent is .enabled (R4-P2-01)"
+        // Defense-in-depth & R5-P2-01: Full deferred callback with late legacy .enabled detection during the 500 ms window
+        // must suppress the false alert, arm hasPendingLegacyCleanup = true, and subsequently delete the legacy plist once modern becomes .enabled!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sLateLegacy = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sLateLegacy.launchAtLoginIntent = .enabled
+        sLateLegacy.lastLoginItemRecoveryPromptOSBuild = nil
+        var lateModernStatus: LoginItemServiceStatus = .requiresApproval
+        var lateLegacyStatus: LoginItemServiceStatus = .notFound
+        var lateDeferredCallback: (() -> Void)?
+        let lateStartOutcome = sLateLegacy.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { lateModernStatus },
+            legacyStatusProvider: { _ in lateLegacyStatus },
+            registerHandler: { expect(false, "Already .requiresApproval, must not register") },
+            scheduleDeferredPrompt: { work in lateDeferredCallback = work },
+            alertPresenter: { _, _ in expect(false, "Late legacy .enabled during 500 ms delay must suppress generic 'disabled' alert (R5-P2-01)") }
         )
+        expect(lateStartOutcome == .scheduledPrompt(.requiresApproval) && lateDeferredCallback != nil,
+               "Initial startup with legacy .notFound and modern .requiresApproval schedules deferred revalidation")
+
+        // During 500 ms window, legacy agent transitions to .enabled!
+        lateLegacyStatus = .enabled
+        lateDeferredCallback?()
+        expect(sLateLegacy.hasPendingLegacyCleanup == true
+               && sLateLegacy.lastLoginItemRecoveryPromptOSBuild == nil
+               && fm.fileExists(atPath: fakePlist.path),
+               "Deferred callback detecting late legacy .enabled must suppress alert, preserve plist, and arm hasPendingLegacyCleanup (R5-P2-01)")
+
+        // Later, user approves modern in System Settings without ever opening Preferences -> periodic tick cleans up legacy plist!
+        lateModernStatus = .enabled
+        let lateCleaned = sLateLegacy.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 500.0,
+            statusProvider: { lateModernStatus }
+        )
+        expect(lateCleaned == .removed
+               && !fm.fileExists(atPath: fakePlist.path)
+               && sLateLegacy.hasPendingLegacyCleanup == false,
+               "Periodic reconciliation after late legacy detection must delete legacy plist once modern becomes .enabled (R5-P2-01)")
+
+        // R5-P3-01: Progressive backoff (5 s -> 15 s -> 60 s) runs BEFORE fileExists/statusProvider on non-forced ticks, while force:true always executes!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sBackoff = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sBackoff.launchAtLoginIntent = .enabled
+        var statusQueries = 0
+        let bo1 = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 100.0,
+            statusProvider: { statusQueries += 1; return .requiresApproval }
+        )
+        expect(bo1 == .preservedAwaitingModernEnabled && statusQueries == 1,
+               "First non-forced check queries status and sets 5s backoff (R5-P3-01)")
+        let bo2Throttled = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 104.0,
+            statusProvider: { statusQueries += 1; return .requiresApproval }
+        )
+        expect(bo2Throttled == .throttled && statusQueries == 1,
+               "Non-forced tick within 5s window must return .throttled BEFORE calling statusProvider (R5-P3-01)")
+        let bo3SecondStep = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 106.0,
+            statusProvider: { statusQueries += 1; return .requiresApproval }
+        )
+        expect(bo3SecondStep == .preservedAwaitingModernEnabled && statusQueries == 2,
+               "Tick at +6s executes and advances backoff to 15s (R5-P3-01)")
+        let bo4Throttled15 = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 118.0,
+            statusProvider: { statusQueries += 1; return .requiresApproval }
+        )
+        expect(bo4Throttled15 == .throttled && statusQueries == 2,
+               "Tick within 15s backoff window must throttle BEFORE querying statusProvider (R5-P3-01)")
+        let bo5ThirdStep = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 122.0,
+            statusProvider: { statusQueries += 1; return .requiresApproval }
+        )
+        expect(bo5ThirdStep == .preservedAwaitingModernEnabled && statusQueries == 3,
+               "Tick past 15s executes and advances backoff to 60s (R5-P3-01)")
+        let bo6Throttled60 = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: false,
+            now: 170.0,
+            statusProvider: { statusQueries += 1; return .requiresApproval }
+        )
+        expect(bo6Throttled60 == .throttled && statusQueries == 3,
+               "Tick within 60s backoff window must throttle BEFORE querying statusProvider (R5-P3-01)")
+        let bo7Forced = sBackoff.reconcilePendingLegacyCleanupIfModernEnabled(
+            force: true,
+            now: 171.0,
+            statusProvider: { statusQueries += 1; return .enabled }
+        )
+        expect(bo7Forced == .removed && statusQueries == 4 && !fm.fileExists(atPath: fakePlist.path),
+               "force:true (e.g. windowDidBecomeKey) must bypass backoff immediately and remove legacy plist (R5-P3-01)")
 
         try? Data("<plist/>".utf8).write(to: fakePlist)
         let sReqPost = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
@@ -5465,6 +5548,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         // R4-P2-02: Reconciling before user approves keeps legacy plist; once modern flips to .enabled, reconciliation deletes legacy plist immediately BEFORE next reboot!
         let recBeforeApprove = sReqPost.reconcilePendingLegacyCleanupIfModernEnabled(
             force: true,
+            now: 200.0,
             statusProvider: { .requiresApproval }
         )
         expect(recBeforeApprove == .preservedAwaitingModernEnabled && fm.fileExists(atPath: fakePlist.path) && sReqPost.hasPendingLegacyCleanup == true,
@@ -5472,6 +5556,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
 
         let recAfterApprove = sReqPost.reconcilePendingLegacyCleanupIfModernEnabled(
             force: false,
+            now: 206.0,
             statusProvider: { .enabled }
         )
         expect(recAfterApprove == .removed && !fm.fileExists(atPath: fakePlist.path) && sReqPost.hasPendingLegacyCleanup == false,
@@ -5537,7 +5622,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                && fm.fileExists(atPath: fakePlist.path),
                "Deterministic failed legacy cleanup during automatic migration must return .recoveredWithPendingLegacyCleanup (R3-P2-02, R4-P3-02)")
 
-        // 10f2. Non-forced periodic reconciliation respects 30s throttle after a failure, then succeeds cleanly when failure clears!
+        // 10f2. Non-forced periodic reconciliation respects progressive backoff (5s) after a failure, then succeeds cleanly when failure clears!
         let throttledFail = sDet.reconcilePendingLegacyCleanupIfModernEnabled(
             force: false,
             now: 1000.0,
@@ -5547,17 +5632,17 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                "First reconciliation tick records failure at t=1000")
         let throttledSkip = sDet.reconcilePendingLegacyCleanupIfModernEnabled(
             force: false,
-            now: 1005.0,
+            now: 1004.0,
             statusProvider: { .enabled }
         )
         expect(throttledSkip == .throttled,
-               "Repeated periodic tick within 30s must throttle cleanly without hammering disk")
+               "Repeated periodic tick within backoff window must throttle cleanly without hammering disk")
 
-        // Retry succeeds once error clears!
+        // Retry succeeds once error clears and backoff elapses!
         shouldFailRemoval = false
         let retriedOK = sDet.reconcilePendingLegacyCleanupIfModernEnabled(
             force: false,
-            now: 1035.0,
+            now: 1010.0,
             statusProvider: { .enabled }
         )
         expect(retriedOK == .removed
@@ -5565,6 +5650,26 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                && sDet.hasPendingLegacyCleanup == false
                && sDet.lastLegacyCleanupErrorDescription == nil,
                "Subsequent retry after failure clears must delete legacy plist and clear pending cleanup state (R4-P2-02, R4-P3-02)")
+
+        // R5-P3-02: No-op remover leaving plist on disk must NOT leak hardcoded English synthetic text into localized error messages!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sNoOpRemover = DockSettings(
+            defaults: legacySuite,
+            legacyLaunchAgentURL: fakePlist,
+            legacyLaunchAgentRemover: { _ in /* intentionally does not delete */ }
+        )
+        var noOpErrors: [Error] = []
+        _ = sNoOpRemover.setLaunchAtLogin(
+            true,
+            statusProvider: { .enabled },
+            registerHandler: {},
+            errorHandler: { noOpErrors.append($0) }
+        )
+        expect((noOpErrors.first as? LoginItemOperationError) == .legacyCleanupPending(underlyingDetail: nil),
+               "Synthetic still-present removal failure must omit hardcoded English detail text (R5-P3-02)")
+        expect(DockSettings.alertTitle(for: LoginItemOperationError.legacyCleanupPending(underlyingDetail: nil)) == L10n.loginItemLegacyCleanupTitle,
+               "alertTitle(for: .legacyCleanupPending) must use dedicated non-contradictory title instead of 'Could Not Update Login Item' (R5-P3-02)")
+        try? fm.removeItem(at: fakePlist)
 
         // 10f3. Manual setLaunchAtLogin(true) reaching .enabled with failed legacy cleanup MUST surface non-fatal .legacyCleanupPending notice (NOT silently lump with .removed)!
         shouldFailRemoval = true
@@ -5694,6 +5799,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
     var retryBtns = Set<String>()
     var registerUnconfirmedMsgs = Set<String>()
     var disableIncompleteMsgs = Set<String>()
+    var legacyCleanupTitles = Set<String>()
     var legacyCleanupPendingMsgs = Set<String>()
     var openBtns = Set<String>()
     var keepOffBtns = Set<String>()
@@ -5709,15 +5815,18 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         let retryBtn = L10n.loginItemRetryBtn
         let regUnconfirmed = L10n.loginItemRegisterUnconfirmedMessage
         let disIncomplete = L10n.loginItemDisableIncompleteMessage
+        let legacyCleanupTitle = L10n.loginItemLegacyCleanupTitle
         let legacyCleanupMsg = L10n.loginItemLegacyCleanupPendingMessage
         let openBtn = L10n.openLoginItemsSettingsBtn
         let keepOffBtn = L10n.loginItemKeepOffBtn
         let laterBtn = L10n.laterButton
 
         expect(!pendingBadge.isEmpty && !appTitle.isEmpty && !appMsg.isEmpty && !failTitle.isEmpty && !failMsg.isEmpty
-               && !retryBtn.isEmpty && !regUnconfirmed.isEmpty && !disIncomplete.isEmpty && !legacyCleanupMsg.isEmpty
+               && !retryBtn.isEmpty && !regUnconfirmed.isEmpty && !disIncomplete.isEmpty && !legacyCleanupTitle.isEmpty && !legacyCleanupMsg.isEmpty
                && !openBtn.isEmpty && !keepOffBtn.isEmpty && !laterBtn.isEmpty,
                "All Launch at Login recovery strings must be non-empty for \(lang.rawValue)")
+        expect(legacyCleanupTitle != L10n.loginItemErrorTitle,
+               "Legacy cleanup title for \(lang.rawValue) must be distinct from generic error title (R5-P3-02)")
         expect(appMsg.contains("MultiScreenDock") && failMsg.contains("MultiScreenDock") && regUnconfirmed.contains("MultiScreenDock") && legacyCleanupMsg.contains("MultiScreenDock"),
                "Recovery and error messages for \(lang.rawValue) must reference MultiScreenDock")
 
@@ -5747,6 +5856,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         retryBtns.insert(retryBtn)
         registerUnconfirmedMsgs.insert(regUnconfirmed)
         disableIncompleteMsgs.insert(disIncomplete)
+        legacyCleanupTitles.insert(legacyCleanupTitle)
         legacyCleanupPendingMsgs.insert(legacyCleanupMsg)
         openBtns.insert(openBtn)
         keepOffBtns.insert(keepOffBtn)
@@ -5767,6 +5877,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
     expect(retryBtns.count == 8, "All 8 languages must have distinct loginItemRetryBtn translations")
     expect(registerUnconfirmedMsgs.count == 8, "All 8 languages must have distinct loginItemRegisterUnconfirmedMessage translations")
     expect(disableIncompleteMsgs.count == 8, "All 8 languages must have distinct loginItemDisableIncompleteMessage translations")
+    expect(legacyCleanupTitles.count == 8, "All 8 languages must have distinct loginItemLegacyCleanupTitle translations")
     expect(legacyCleanupPendingMsgs.count == 8, "All 8 languages must have distinct loginItemLegacyCleanupPendingMessage translations")
     expect(openBtns.count == 8, "All 8 languages must have distinct openLoginItemsSettingsBtn translations")
     expect(keepOffBtns.count == 8, "All 8 languages must have distinct loginItemKeepOffBtn translations")

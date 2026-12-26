@@ -105,9 +105,9 @@ Build from source also needs the Xcode Command Line Tools (`xcode-select --insta
 
 ### Mac App Store
 
-Install directly from the **[Mac App Store](https://apps.apple.com/app/multiscreendock/id6837227538)** (`€4.99 / $4.99`, sandboxed build with automatic App Store updates and optional support for the project).
+Install directly from the **[Mac App Store](https://apps.apple.com/app/multiscreendock/id6837227538)** (`€4.99 / $3.99` one-time, strict App Sandbox with zero Accessibility or Screen Recording permissions, automatic Apple updates, Family Sharing, and direct support for ongoing development).
 
-### Homebrew (Free & Open Source — Recommended for Full Features)
+### Homebrew (Direct Build · Free & Open Source · MIT)
 
 ```bash
 brew tap fgomsan/tap
@@ -182,7 +182,8 @@ The core Dock bar and the sandboxed Mac App Store edition do **not** request Acc
 In the **Direct / Homebrew** build, a few optional power features can use additional macOS permissions **only if you explicitly opt in**:
 
 - **Accessibility (optional):** Used by live top menu bar items on extra displays (falls back to active app + live clock without it), live red Dock notification badges (`AXStatusLabel`), click-to-cycle app windows, maximized-window space reservation, and focusing/closing/minimizing individual windows from **Window Previews on Hover**.
-- **Screen Recording (optional, macOS 14+, off by default):** Used *only* when you explicitly enable **Show window previews on hover** to render live on-demand `ScreenCaptureKit` window thumbnails (`SCScreenshotManager`). Hovering never prompts for Screen Recording on its own; without it, Window Previews falls back gracefully to compact window title cards. All thumbnails stay strictly in volatile memory and are purged immediately when the preview closes or the display sleeps. `ScreenCaptureKit` is not linked into the Mac App Store binary.
+- **Screen Recording (optional, macOS 14+, off by default):** Used *only* when you explicitly enable **Show window previews on hover** to render live on-demand `ScreenCaptureKit` window thumbnails (`SCScreenshotManager`). Hovering never prompts for Screen Recording on its own; without it, Window Previews falls back gracefully to compact window title cards. All thumbnails stay strictly in volatile RAM (`1.5 s` live capture cache + `5 min` strict non-rejuvenating last-known fallback for minimized windows, purged immediately on display sleep, feature toggle, or quit) and are never written to disk or sent over the network. `ScreenCaptureKit` is not linked into the Mac App Store binary.
+- **Network Access:** Zero ads, zero analytics, and zero usage telemetry. The sandboxed Mac App Store edition makes zero network requests; the Direct / Homebrew build makes a single optional read-only HTTPS request to GitHub Releases (`api.github.com/repos/fgomsan/MultiScreenDock/releases/latest`, sending `User-Agent: MultiScreenDock/<version>`) when update checking is enabled.
 
 macOS asks for **Automation** permission only when a feature sends Apple events:
 
@@ -293,7 +294,7 @@ brew install --cask multiscreendock
 
 O descarga [`MultiScreenDock-v1.14.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.0/MultiScreenDock-v1.14.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
-**Permisos.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, y la app nunca registra pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en memoria y purgadas al instante). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
+**Permisos y privacidad.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, no hacen conexiones de red y nunca registran pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación, los menús de clic derecho por app o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en RAM volátil: caché activa de `1,5 s` y respaldo máximo de `5 min` para ventanas minimizadas, purgadas al reposar, desactivar o salir; nunca en disco ni en red). La única conexión de red opcional en la edición Directa es comprobar si existe una nueva versión en GitHub Releases (`api.github.com`, cero telemetría ni analítica). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 
 **Uso.** Clic derecho sobre la barra, o el icono `dock.rectangle` en la barra de menús. Clic abre o activa (y en carpetas fijadas como `Descargas` despliega la **pila nativa** en **Abanico**, **Cuadrícula** o **Lista** con miniaturas QuickLook; ⌥-clic abre la carpeta en el Finder). ⌘-clic muestra el ítem en el Finder (salvo Finder y la Papelera). ⌥-clic oculta la app si ya está delante. Arrastrar archivos a una carpeta los mueve dentro (o los copia con ⌥-arrastrar o entre volúmenes distintos).
 

@@ -1246,6 +1246,19 @@ enum L10n {
         )
     }
 
+    static var loginItemLegacyCleanupPendingMessage: String {
+        tr(
+            en: "MultiScreenDock enabled Launch at Login, but could not remove the older LaunchAgent file automatically. It will retry cleanup automatically, or you can remove ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manually.",
+            es: "MultiScreenDock activó el inicio automático, pero no pudo eliminar automáticamente el archivo LaunchAgent anterior. Reintentará limpiarlo automáticamente, o puedes borrar ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manualmente.",
+            fr: "MultiScreenDock a activé l’ouverture à la connexion, mais n’a pas pu supprimer automatiquement l’ancien fichier LaunchAgent. Le nettoyage sera retenté automatiquement, ou vous pouvez supprimer ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manuellement.",
+            de: "MultiScreenDock hat „Bei der Anmeldung öffnen“ aktiviert, konnte die ältere LaunchAgent-Datei jedoch nicht automatisch entfernen. Die Bereinigung wird automatisch erneut versucht, oder du kannst ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manuell löschen.",
+            pt: "O MultiScreenDock ativou o início automático, mas não conseguiu remover automaticamente o arquivo LaunchAgent antigo. A limpeza será tentada novamente de forma automática, ou você pode remover ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manualmente.",
+            it: "MultiScreenDock ha attivato l’apertura al login, ma non è riuscito a rimuovere automaticamente il vecchio file LaunchAgent. Riproverà la pulizia automaticamente, oppure puoi eliminare manualmente ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist.",
+            ja: "MultiScreenDock の「ログイン時に開く」は有効になりましたが、古い LaunchAgent ファイルを自動的に削除できませんでした。自動的に再試行されますが、~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist を手動で削除することもできます。",
+            zh: "MultiScreenDock 已启用“登录时自动打开”，但无法自动移除旧的 LaunchAgent 文件。应用会自动重试清理，您也可以手动删除 ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist。"
+        )
+    }
+
     static var openLoginItemsSettingsBtn: String {
         tr(
             en: "Open Login Items Settings",

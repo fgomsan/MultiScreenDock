@@ -1305,6 +1305,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        DockSettings.shared.reconcilePendingLegacyCleanupIfModernEnabled(force: true)
         if !isAdjustingIconSlider {
             reloadControlStates()
         }

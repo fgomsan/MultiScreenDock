@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 
 private var passedTests = 0
 private var failedTests = 0
@@ -5408,7 +5409,68 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                && sOkMigr.launchAtLoginIntent == .enabled,
                "Successful legacy migration must register modern FIRST, then persist .enabled and remove legacy plist (R2-P2-02)")
 
-        // 10f. R2-P2-02: Disabling Launch at Login when legacy plist cannot be deleted MUST report error and return false!
+        // 10e2. R3-P2-01: Working legacy plist (.enabled) MUST BE PRESERVED when modern is .requiresApproval (initial, post-register, AND manual enable after exception)!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sReqInit = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sReqInit.launchAtLoginIntent = .unset
+        sReqInit.lastLoginItemRecoveryPromptOSBuild = nil
+        let reqInitOutcome = sReqInit.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { .requiresApproval },
+            legacyStatusProvider: { _ in .enabled },
+            registerHandler: { expect(false, "Already .requiresApproval, must not register") },
+            scheduleDeferredPrompt: { _ in },
+            alertPresenter: { _, _ in }
+        )
+        expect(reqInitOutcome == .scheduledPrompt(.requiresApproval)
+               && fm.fileExists(atPath: fakePlist.path)
+               && sReqInit.launchAtLoginIntent == .enabled,
+               "Initial modern .requiresApproval must PRESERVE working .enabled legacy plist until user approves (R3-P2-01)")
+
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sReqPost = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sReqPost.launchAtLoginIntent = .unset
+        sReqPost.lastLoginItemRecoveryPromptOSBuild = nil
+        var postReqStatus: LoginItemServiceStatus = .notRegistered
+        let reqPostOutcome = sReqPost.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { postReqStatus },
+            legacyStatusProvider: { _ in .enabled },
+            registerHandler: { postReqStatus = .requiresApproval },
+            scheduleDeferredPrompt: { _ in },
+            alertPresenter: { _, _ in }
+        )
+        expect(reqPostOutcome == .scheduledPrompt(.requiresApproval)
+               && fm.fileExists(atPath: fakePlist.path)
+               && sReqPost.launchAtLoginIntent == .enabled,
+               "Post-register modern .requiresApproval must PRESERVE working .enabled legacy plist until modern reaches .enabled (R3-P2-01)")
+
+        // Manual setLaunchAtLogin(true) resulting in .requiresApproval (with and without exception) must ALSO preserve legacy plist!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        var manualReqOpened = 0
+        let manualReqOk = sReqPost.setLaunchAtLogin(
+            true,
+            statusProvider: { .requiresApproval },
+            registerHandler: { /* succeeds, status .requiresApproval */ },
+            openSettingsHandler: { manualReqOpened += 1 },
+            errorHandler: { _ in expect(false, "No error expected") }
+        )
+        expect(manualReqOk && manualReqOpened == 1 && fm.fileExists(atPath: fakePlist.path),
+               "Manual enable resulting in .requiresApproval must NOT delete working legacy plist (R3-P2-01)")
+
+        let manualReqThrowOk = sReqPost.setLaunchAtLogin(
+            true,
+            statusProvider: { .requiresApproval },
+            registerHandler: { throw MigrErr.denied },
+            openSettingsHandler: { manualReqOpened += 1 },
+            errorHandler: { _ in expect(false, "requiresApproval handled by opening settings") }
+        )
+        expect(manualReqThrowOk && manualReqOpened == 2 && fm.fileExists(atPath: fakePlist.path),
+               "Manual enable throwing with status .requiresApproval must NOT delete working legacy plist (R3-P2-01)")
+
+        // 10f. R2-P2-02 & R3-P2-02: Unremovable legacy plist (read-only temp directory) during disable AND automatic migration!
         let roDir = tempDir.appendingPathComponent("readonly_agents", isDirectory: true)
         let lockedPlist = roDir.appendingPathComponent("io.github.fgomsan.multiscreendock.plist")
         if (try? fm.createDirectory(at: roDir, withIntermediateDirectories: true)) != nil {
@@ -5417,6 +5479,29 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
             defer {
                 try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
             }
+
+            // R3-P2-02: Automatic migration where modern register() succeeds (.enabled) YET legacy removal fails -> MUST NOT return .recoveredSilently!
+            let sMigrCleanupFail = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: lockedPlist)
+            sMigrCleanupFail.launchAtLoginIntent = .unset
+            var migrStatus: LoginItemServiceStatus = .notRegistered
+            let migrCleanupOutcome = sMigrCleanupFail.recoverLaunchAtLoginIfNeeded(
+                isAppBundle: true,
+                osBuild: build2731,
+                statusProvider: { migrStatus },
+                legacyStatusProvider: { _ in .enabled },
+                registerHandler: { migrStatus = .enabled },
+                alertPresenter: { _, _ in expect(false, "Pending legacy cleanup must remain non-spammy without modal alert") }
+            )
+            if fm.fileExists(atPath: lockedPlist.path) {
+                if case .recoveredWithPendingLegacyCleanup(let detail) = migrCleanupOutcome {
+                    expect(!detail.isEmpty && sMigrCleanupFail.launchAtLoginIntent == .enabled,
+                           "Modern migration success with failed legacy removal must report .recoveredWithPendingLegacyCleanup (R3-P2-02)")
+                } else {
+                    expect(false, "Expected .recoveredWithPendingLegacyCleanup when legacy plist removal fails, got \(migrCleanupOutcome)")
+                }
+            }
+
+            // R2-P2-02: Disabling Launch at Login when legacy plist cannot be deleted MUST report error and return false!
             let sLocked = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: lockedPlist)
             var disableErrors: [Error] = []
             let disableResult = sLocked.setLaunchAtLogin(
@@ -5433,6 +5518,53 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                        "While unremovable active legacy plist stays on disk, display state must honestly report .enabled (R2-P2-02)")
             }
         }
+
+        // 10g. R3-P3-01: Idempotent unregister() throwing kSMErrorJobNotFound / ENOENT when both modern & legacy are absent -> returns true with 0 errors!
+        let sIdem = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: nil)
+        sIdem.launchAtLoginIntent = .enabled
+        var raceStatus: LoginItemServiceStatus = .enabled
+        let jobNotFoundErr = NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound), userInfo: nil)
+        var idemErrors: [Error] = []
+        let idemOK = sIdem.setLaunchAtLogin(
+            false,
+            statusProvider: { raceStatus },
+            unregisterHandler: {
+                // Service disappeared right before/during unregister()
+                raceStatus = .notRegistered
+                throw jobNotFoundErr
+            },
+            errorHandler: { idemErrors.append($0) }
+        )
+        expect(idemOK && idemErrors.isEmpty && sIdem.launchAtLoginIntent == .disabled,
+               "kSMErrorJobNotFound during unregister() when final checks confirm absence must succeed idempotently with 0 alerts (R3-P3-01)")
+
+        raceStatus = .enabled
+        let posixNoEntErr = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT), userInfo: nil)
+        let idemPosixOK = sIdem.setLaunchAtLogin(
+            false,
+            statusProvider: { raceStatus },
+            unregisterHandler: {
+                raceStatus = .notRegistered
+                throw posixNoEntErr
+            },
+            errorHandler: { idemErrors.append($0) }
+        )
+        expect(idemPosixOK && idemErrors.isEmpty,
+               "POSIX ENOENT during unregister() when final checks confirm absence must also succeed idempotently (R3-P3-01)")
+
+        // Counter-check: kSMErrorJobNotFound MUST still report error if modern status somehow stayed .enabled!
+        var stuckStatus: LoginItemServiceStatus = .enabled
+        var stuckErrors: [Error] = []
+        let stuckOK = sIdem.setLaunchAtLogin(
+            false,
+            statusProvider: { stuckStatus },
+            unregisterHandler: { throw jobNotFoundErr },
+            errorHandler: { stuckErrors.append($0) }
+        )
+        expect(!stuckOK && stuckErrors.count == 1,
+               "kSMErrorJobNotFound must still surface error if modern status remains .enabled (R3-P3-01)")
+        stuckStatus = .notRegistered
+        _ = stuckStatus
     } else {
         expect(false, "Failed to create isolated temp directory for legacy migration tests")
     }

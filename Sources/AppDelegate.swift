@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let loginItemStatusBeforeRecovery = DockSettings.shared.currentLoginItemServiceStatus
+        let hadEnabledLegacyAgentBeforeRecovery = (DockSettings.shared.currentLegacyLaunchAgentStatus() == .enabled)
         if Bundle.main.bundleURL.pathExtension == "app" {
             DockSettings.shared.recoverLaunchAtLoginIfNeeded()
         }
@@ -60,7 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // open Preferences on manual launch so the user sees immediate feedback without stealing focus at login.
         if LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
             screenCount: NSScreen.screens.count,
-            statusBeforeStartupRecovery: loginItemStatusBeforeRecovery
+            statusBeforeStartupRecovery: loginItemStatusBeforeRecovery,
+            hadEnabledLegacyAgentBeforeRecovery: hadEnabledLegacyAgentBeforeRecovery
         ) {
             PreferencesWindowController.shared.showWindow()
         }

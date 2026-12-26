@@ -1196,14 +1196,53 @@ enum L10n {
 
     static var loginItemRecoveryFailedMessage: String {
         tr(
-            en: "MultiScreenDock is set to launch at login, but macOS could not automatically re-register it.\n\nMake sure MultiScreenDock is in your Applications folder and try turning Launch at Login on again in Preferences (or add it in Login Items settings). Choose Keep Off if you no longer want automatic startup.",
-            es: "MultiScreenDock está configurado para abrirse al iniciar sesión, pero macOS no pudo volver a registrarlo automáticamente.\n\nComprueba que MultiScreenDock esté en la carpeta Aplicaciones y prueba a activar de nuevo el inicio automático en Preferencias (o añádelo en Ítems de inicio). Elige Mantener desactivado si ya no quieres que se abra al iniciar sesión.",
-            fr: "MultiScreenDock est configuré pour s’ouvrir à la connexion, mais macOS n’a pas pu le réenregistrer automatiquement.\n\nVérifiez que MultiScreenDock se trouve dans le dossier Applications puis réactivez l’ouverture à la connexion dans Préférences (ou ajoutez-le dans les réglages d’ouverture). Choisissez Laisser désactivé si vous ne souhaitez plus le démarrage automatique.",
-            de: "MultiScreenDock ist für den automatischen Start bei der Anmeldung eingestellt, konnte von macOS jedoch nicht automatisch erneut registriert werden.\n\nStelle sicher, dass MultiScreenDock im Ordner „Programme“ liegt, und aktiviere „Bei der Anmeldung öffnen“ erneut in den Einstellungen (oder füge es unter Anmeldeobjekte hinzu). Wähle „Aus lassen“, wenn kein automatischer Start mehr gewünscht ist.",
-            pt: "O MultiScreenDock está configurado para abrir ao iniciar sessão, mas o macOS não conseguiu registrá-lo novamente de forma automática.\n\nVerifique se o MultiScreenDock está na pasta Aplicativos e tente ativar novamente em Preferências (ou adicione-o em Itens de Início de Sessão). Escolha Manter desativado se não quiser mais o início automático.",
-            it: "MultiScreenDock è configurato per aprirsi al login, ma macOS non è riuscito a registrarlo di nuovo automaticamente.\n\nVerifica che MultiScreenDock sia nella cartella Applicazioni e prova a riattivare l’apertura al login in Preferenze (oppure aggiungilo in Elementi login). Scegli Mantieni disattivato se non desideri più l’avvio automatico.",
-            ja: "MultiScreenDock はログイン時に開く設定になっていますが、macOS で自動的に再登録できませんでした。\n\nMultiScreenDock が「アプリケーション」フォルダにあることを確認し、環境設定で「ログイン時に開く」を再度オンにしてください（またはログイン項目の設定から追加できます）。自動起動が不要な場合は「オフのままにする」を選んでください。",
-            zh: "MultiScreenDock 已设为登录时自动打开，但 macOS 无法自动重新注册该登录项。\n\n请确认 MultiScreenDock 位于“应用程序”文件夹中，然后在偏好设置中重新开启“登录时自动打开”（或在登录项设置中手动添加）。如果不再需要自动启动，请选择“保持关闭”。"
+            en: "MultiScreenDock is set to launch at login, but macOS could not automatically re-register it.\n\nMake sure MultiScreenDock is in your Applications folder, then choose Try Again (or uncheck and re-check Launch at Login in Preferences). Choose Keep Off if you no longer want automatic startup.",
+            es: "MultiScreenDock está configurado para abrirse al iniciar sesión, pero macOS no pudo volver a registrarlo automáticamente.\n\nComprueba que MultiScreenDock esté en la carpeta Aplicaciones y pulsa Reintentar (o desmarca y vuelve a marcar la opción en Preferencias). Elige Mantener desactivado si ya no quieres que se abra al iniciar sesión.",
+            fr: "MultiScreenDock est configuré pour s’ouvrir à la connexion, mais macOS n’a pas pu le réenregistrer automatiquement.\n\nVérifiez que MultiScreenDock se trouve dans le dossier Applications, puis cliquez sur Réessayer (ou décochez puis recochez l’option dans Préférences). Choisissez Laisser désactivé si vous ne souhaitez plus le démarrage automatique.",
+            de: "MultiScreenDock ist für den automatischen Start bei der Anmeldung eingestellt, konnte von macOS jedoch nicht automatisch erneut registriert werden.\n\nStelle sicher, dass MultiScreenDock im Ordner „Programme“ liegt, und klicke auf „Erneut versuchen“ (oder deaktiviere und aktiviere die Option erneut in den Einstellungen). Wähle „Aus lassen“, wenn kein automatischer Start mehr gewünscht ist.",
+            pt: "O MultiScreenDock está configurado para abrir ao iniciar sessão, mas o macOS não conseguiu registrá-lo novamente de forma automática.\n\nVerifique se o MultiScreenDock está na pasta Aplicativos e clique em Tentar Novamente (ou desmarque e marque novamente a opção em Preferências). Escolha Manter desativado se não quiser mais o início automático.",
+            it: "MultiScreenDock è configurato per aprirsi al login, ma macOS non è riuscito a registrarlo di nuovo automaticamente.\n\nVerifica che MultiScreenDock sia nella cartella Applicazioni e fai clic su Riprova (oppure deseleziona e riseleziona l’opzione in Preferenze). Scegli Mantieni disattivato se non desideri più l’avvio automatico.",
+            ja: "MultiScreenDock はログイン時に開く設定になっていますが、macOS で自動的に再登録できませんでした。\n\nMultiScreenDock が「アプリケーション」フォルダにあることを確認し、「再試行」をクリックしてください（または環境設定で一度オフにしてからオンに戻してください）。自動起動が不要な場合は「オフのままにする」を選んでください。",
+            zh: "MultiScreenDock 已设为登录时自动打开，但 macOS 无法自动重新注册该登录项。\n\n请确认 MultiScreenDock 位于“应用程序”文件夹中，然后点按“重试”（或在偏好设置中先取消勾选再重新勾选）。如果不再需要自动启动，请选择“保持关闭”。"
+        )
+    }
+
+    static var loginItemRetryBtn: String {
+        tr(
+            en: "Try Again",
+            es: "Reintentar",
+            fr: "Réessayer",
+            de: "Erneut versuchen",
+            pt: "Tentar Novamente",
+            it: "Riprova",
+            ja: "再試行",
+            zh: "重试"
+        )
+    }
+
+    static var loginItemRegisterUnconfirmedMessage: String {
+        tr(
+            en: "macOS did not confirm Launch at Login registration. Make sure MultiScreenDock is installed in the Applications folder and try again.",
+            es: "macOS no confirmó el registro del inicio automático. Comprueba que MultiScreenDock esté instalado en la carpeta Aplicaciones e inténtalo de nuevo.",
+            fr: "macOS n’a pas confirmé l’enregistrement de l’ouverture à la connexion. Vérifiez que MultiScreenDock est installé dans le dossier Applications et réessayez.",
+            de: "macOS hat die Registrierung des Anmeldeobjekts nicht bestätigt. Stelle sicher, dass MultiScreenDock im Ordner „Programme“ installiert ist, und versuche es erneut.",
+            pt: "O macOS não confirmou o registro de início automático. Verifique se o MultiScreenDock está instalado na pasta Aplicativos e tente novamente.",
+            it: "macOS non ha confermato la registrazione dell’apertura al login. Verifica che MultiScreenDock sia nella cartella Applicazioni e riprova.",
+            ja: "macOS でログイン項目の登録が確認されませんでした。MultiScreenDock が「アプリケーション」フォルダにインストールされていることを確認して、もう一度お試しください。",
+            zh: "macOS 未确认登录项注册。请确认 MultiScreenDock 已安装在“应用程序”文件夹中，然后重试。"
+        )
+    }
+
+    static var loginItemDisableIncompleteMessage: String {
+        tr(
+            en: "Your preference to keep Launch at Login off was saved, but macOS could not automatically remove the existing Login Item. Open Login Items settings to remove it manually.",
+            es: "Se guardó tu preferencia de mantener el inicio automático desactivado, pero macOS no pudo eliminar automáticamente el elemento de inicio existente. Abre los Ajustes de Inicio para quitarlo manualmente.",
+            fr: "Votre préférence de désactivation a été enregistrée, mais macOS n’a pas pu supprimer automatiquement l’élément d’ouverture existant. Ouvrez les réglages d’ouverture pour le retirer manuellement.",
+            de: "Deine Einstellung, den automatischen Start auszuschalten, wurde gespeichert, aber macOS konnte das vorhandene Anmeldeobjekt nicht automatisch entfernen. Öffne die Anmeldeobjekte, um es manuell zu entfernen.",
+            pt: "Sua preferência de manter o início automático desativado foi salva, mas o macOS não conseguiu remover automaticamente o item existente. Abra Itens de Início de Sessão para removê-lo manualmente.",
+            it: "La tua preferenza di mantenere disattivata l’apertura al login è stata salvata, ma macOS non è riuscito a rimuovere automaticamente l’elemento esistente. Apri Elementi login per rimuoverlo manualmente.",
+            ja: "ログイン時に開かない設定は保存されましたが、既存のログイン項目を macOS が自動的に削除できませんでした。ログイン項目の設定を開いて手動で削除してください。",
+            zh: "已保存关闭“登录时自动打开”的偏好设置，但 macOS 无法自动移除现有的登录项。请打开登录项设置手动将其移除。"
         )
     }
 

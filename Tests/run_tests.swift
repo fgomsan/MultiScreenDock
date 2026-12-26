@@ -4928,40 +4928,56 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         "Failed silent register on an already-prompted OS build must be suppressed"
     )
 
-    // 7. P1-02: Display state mapping (always surfaces .recoveryPending so user can cancel)
+    // 7. P1-02 & R2-P2-02: Display state mapping (surfaces .recoveryPending for cancel, and .enabled when active legacy LaunchAgent remains on disk)
     expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .unset, status: .notRegistered) == .off, "unset + notRegistered -> .off")
     expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .disabled, status: .notRegistered) == .off, "disabled + notRegistered -> .off")
     expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .enabled, status: .enabled) == .enabled, "enabled + enabled -> .enabled")
     expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .enabled, status: .requiresApproval) == .requiresApproval, "enabled + requiresApproval -> .requiresApproval")
     expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .enabled, status: .notRegistered) == .recoveryPending, "enabled + notRegistered -> .recoveryPending")
     expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .enabled, status: .notFound) == .recoveryPending, "enabled + notFound -> .recoveryPending")
+    expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .unset, status: .notRegistered, legacyStatus: .enabled) == .enabled,
+           "Active legacy LaunchAgent on disk must report .enabled in UI instead of falsely showing OFF (R2-P2-02)")
+    expect(LoginItemRecoveryEvaluator.resolveDisplayState(intent: .disabled, status: .notRegistered, legacyStatus: .enabled) == .enabled,
+           "If legacy LaunchAgent failed removal and stays .enabled, UI must still report .enabled rather than lying OFF (R2-P2-02)")
 
-    // 8. P3-03: Single-screen manual launch opens Preferences even when silent recovery succeeds
+    // 8. P3-03 & R2-P3-03: Single-screen launch opens Preferences on manual launch, suppresses on modern OR legacy login auto-launch
     expect(
         LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
             screenCount: 1,
-            statusBeforeStartupRecovery: .notRegistered
+            statusBeforeStartupRecovery: .notRegistered,
+            hadEnabledLegacyAgentBeforeRecovery: false
         ) == true,
         "1-display manual launch where SMAppService was .notRegistered before recovery must open Preferences even if silent recovery succeeds"
     )
     expect(
         LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
             screenCount: 1,
-            statusBeforeStartupRecovery: .requiresApproval
+            statusBeforeStartupRecovery: .notRegistered,
+            hadEnabledLegacyAgentBeforeRecovery: true
+        ) == false,
+        "1-display auto-launch via an .enabled legacy LaunchAgent on migration boot must NOT pop Preferences and steal focus (R2-P3-03)"
+    )
+    expect(
+        LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
+            screenCount: 1,
+            statusBeforeStartupRecovery: .requiresApproval,
+            hadEnabledLegacyAgentBeforeRecovery: false
         ) == true,
         "1-display manual launch where SMAppService was .requiresApproval must open Preferences"
     )
     expect(
         LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
             screenCount: 1,
-            statusBeforeStartupRecovery: .enabled
+            statusBeforeStartupRecovery: .enabled,
+            hadEnabledLegacyAgentBeforeRecovery: false
         ) == false,
         "1-display auto-launch where SMAppService was already .enabled must NOT steal focus by opening Preferences"
     )
     expect(
         LoginItemRecoveryEvaluator.shouldOpenPreferencesOnSingleScreenLaunch(
             screenCount: 2,
-            statusBeforeStartupRecovery: .notRegistered
+            statusBeforeStartupRecovery: .notRegistered,
+            hadEnabledLegacyAgentBeforeRecovery: false
         ) == false,
         "Multi-display launch must not auto-open Preferences"
     )
@@ -5015,7 +5031,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         // 9c. P2-03: Deferred 500 ms race revalidation (captured closure — deterministic, no sleep)
         var pendingWork: (() -> Void)?
         var shownReasons: [LoginItemAlertReason] = []
-        var capturedKeepOff: (() -> Void)?
+        var capturedActions: LoginItemAlertActions?
 
         // Race 1: App exits before 500 ms -> OS build MUST NOT be burned!
         simStatus = .requiresApproval
@@ -5025,9 +5041,9 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
             statusProvider: { simStatus },
             registerHandler: { expect(false, "Must not register on .requiresApproval") },
             scheduleDeferredPrompt: { work in pendingWork = work },
-            alertPresenter: { reason, keepOff in
+            alertPresenter: { reason, actions in
                 shownReasons.append(reason)
-                capturedKeepOff = keepOff
+                capturedActions = actions
             }
         )
         expect(race1Outcome == .scheduledPrompt(.requiresApproval) && settings.lastLoginItemRecoveryPromptOSBuild == nil && pendingWork != nil,
@@ -5072,12 +5088,73 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         expect(shownReasons.isEmpty && settings.lastLoginItemRecoveryPromptOSBuild == nil,
                "Dropping from .requiresApproval to .notRegistered during 500 ms must abort approval alert")
 
-        // Race 5: Still .requiresApproval when deferred closure fires -> records OS build right then, shows alert, and Keep Off permanently disables!
+        // Race 5 & R2-P2-03: Keep Off when unregister() FAILS must NOT swallow the error!
+        enum UnregErr: LocalizedError {
+            case busy
+            var errorDescription: String? { "BackgroundTaskManagement busy" }
+        }
         simStatus = .requiresApproval
         pendingWork = nil
-        var unregCalls = 0
+        var keepOffErrors: [Error] = []
         var uiRefreshCalls = 0
         settings.onLaunchAtLoginStateChange = { uiRefreshCalls += 1 }
+        _ = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { simStatus },
+            registerHandler: { expect(false, "Must not register") },
+            unregisterHandler: { throw UnregErr.busy },
+            scheduleDeferredPrompt: { work in pendingWork = work },
+            alertPresenter: { reason, actions in
+                shownReasons.append(reason)
+                capturedActions = actions
+            },
+            keepOffErrorHandler: { err in keepOffErrors.append(err) }
+        )
+        pendingWork?()
+        expect(shownReasons == [.requiresApproval] && settings.lastLoginItemRecoveryPromptOSBuild == build2731,
+               "Valid deferred presentation must record OS build at presentation time and show .requiresApproval alert")
+        capturedActions?.keepOff()
+        expect(settings.launchAtLoginIntent == .disabled && keepOffErrors.count == 1 && uiRefreshCalls == 1,
+               "Keep Off when unregister() fails must persist .disabled, surface the error (NOT swallow it), and refresh UI (R2-P2-03)")
+        if let opErr = keepOffErrors.first as? LoginItemOperationError,
+           case .disableIncomplete(let detail) = opErr {
+            expect(detail == "BackgroundTaskManagement busy",
+                   "Keep Off disable error must preserve underlying unregister failure detail (R2-P2-03)")
+        } else {
+            expect(false, "Expected LoginItemOperationError.disableIncomplete from failed Keep Off")
+        }
+
+        // R2-P2-03b: Keep Off when unregister() does not throw yet service stays .enabled (e.g. re-enabled while alert was open)
+        settings.launchAtLoginIntent = .enabled
+        settings.lastLoginItemRecoveryPromptOSBuild = nil
+        simStatus = .requiresApproval
+        pendingWork = nil
+        keepOffErrors.removeAll()
+        _ = settings.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { simStatus },
+            registerHandler: { expect(false, "Must not register") },
+            unregisterHandler: { /* no throw, yet status stays .enabled */ },
+            scheduleDeferredPrompt: { work in pendingWork = work },
+            alertPresenter: { _, actions in capturedActions = actions },
+            keepOffErrorHandler: { err in keepOffErrors.append(err) }
+        )
+        pendingWork?()
+        // User re-enabled in System Settings while alert was visible, then clicked Keep Off
+        simStatus = .enabled
+        capturedActions?.keepOff()
+        expect(settings.launchAtLoginIntent == .disabled && keepOffErrors.count == 1,
+               "Keep Off must verify effective post-unregister status and surface error if service remains .enabled (R2-P2-03)")
+
+        // P2-01: Keep Off when unregister() succeeds -> permanently sets .disabled, unregisters, refreshes UI, never prompts even on newer OS build!
+        settings.launchAtLoginIntent = .enabled
+        settings.lastLoginItemRecoveryPromptOSBuild = nil
+        simStatus = .requiresApproval
+        pendingWork = nil
+        keepOffErrors.removeAll()
+        var unregCalls = 0
         _ = settings.recoverLaunchAtLoginIfNeeded(
             isAppBundle: true,
             osBuild: build2731,
@@ -5088,19 +5165,13 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                 simStatus = .notRegistered
             },
             scheduleDeferredPrompt: { work in pendingWork = work },
-            alertPresenter: { reason, keepOff in
-                shownReasons.append(reason)
-                capturedKeepOff = keepOff
-            }
+            alertPresenter: { _, actions in capturedActions = actions },
+            keepOffErrorHandler: { err in keepOffErrors.append(err) }
         )
         pendingWork?()
-        expect(shownReasons == [.requiresApproval] && settings.lastLoginItemRecoveryPromptOSBuild == build2731,
-               "Valid deferred presentation must record OS build at presentation time and show .requiresApproval alert")
-
-        // P2-01: User clicks "Keep Off" (voluntary revocation) -> permanently sets .disabled, unregisters, refreshes UI, never prompts even on newer OS build!
-        capturedKeepOff?()
-        expect(settings.launchAtLoginIntent == .disabled && unregCalls == 1 && uiRefreshCalls == 1,
-               "Clicking Keep Off on alert must persist .disabled, unregister .requiresApproval, and refresh Preferences")
+        capturedActions?.keepOff()
+        expect(settings.launchAtLoginIntent == .disabled && unregCalls == 1 && keepOffErrors.isEmpty,
+               "Successful Keep Off must persist .disabled, unregister .requiresApproval, and report 0 errors")
 
         let afterKeepOffNewBuild = settings.recoverLaunchAtLoginIfNeeded(
             isAppBundle: true,
@@ -5112,35 +5183,48 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         expect(afterKeepOffNewBuild == .noActionNeeded,
                "After Keep Off, voluntary revocation must be respected across future macOS builds")
 
-        // 9d. P1-02: Failed manual enable MUST NOT persist .enabled (zero uncancellable ghost pending state!)
+        // 9d. P1-02 & R2-P3-01: Failed manual enable MUST NOT persist .enabled AND non-throwing failure MUST surface feedback via errorHandler!
         enum MockSMError: LocalizedError {
             case invalidSignature
             var errorDescription: String? { "Invalid bundle signature" }
         }
-        var capturedErrorCount = 0
+        var capturedErrors: [Error] = []
         let manualFailThrow = settings.setLaunchAtLogin(
             true,
             statusProvider: { .notRegistered },
             registerHandler: { throw MockSMError.invalidSignature },
             unregisterHandler: { expect(false, "Must not unregister on ON") },
             openSettingsHandler: { expect(false, "Must not open settings on .notRegistered failure") },
-            errorHandler: { _ in capturedErrorCount += 1 }
+            errorHandler: { capturedErrors.append($0) }
         )
-        expect(!manualFailThrow && capturedErrorCount == 1 && settings.launchAtLoginIntent == .disabled && settings.launchAtLoginDisplayState(statusProvider: { .notRegistered }) == .off,
+        expect(!manualFailThrow && capturedErrors.count == 1 && settings.launchAtLoginIntent == .disabled && settings.launchAtLoginDisplayState(statusProvider: { .notRegistered }) == .off,
                "Failed manual enable (thrown error leaving .notRegistered) must NOT persist .enabled or create pending state")
 
-        let manualFailSilent = settings.setLaunchAtLogin(
+        capturedErrors.removeAll()
+        let manualFailSilentNotReg = settings.setLaunchAtLogin(
             true,
             statusProvider: { .notRegistered },
             registerHandler: { /* no throw, yet status stayed .notRegistered */ },
             unregisterHandler: { expect(false, "Must not unregister on ON") },
             openSettingsHandler: { expect(false, "Must not open settings when still .notRegistered") },
-            errorHandler: { _ in expect(false, "No error thrown") }
+            errorHandler: { capturedErrors.append($0) }
         )
-        expect(!manualFailSilent && settings.launchAtLoginIntent == .disabled,
-               "Non-throwing manual enable that stays .notRegistered must NOT persist .enabled")
+        expect(!manualFailSilentNotReg && settings.launchAtLoginIntent == .disabled && (capturedErrors.first as? LoginItemOperationError) == .registrationNotConfirmed,
+               "Non-throwing manual enable staying .notRegistered must report .registrationNotConfirmed via errorHandler (R2-P3-01)")
 
-        // 9e. P1-02: Confirmed manual enable -> later failed recovery -> UI shows .recoveryPending and user CAN cancel cleanly!
+        capturedErrors.removeAll()
+        let manualFailSilentNotFound = settings.setLaunchAtLogin(
+            true,
+            statusProvider: { .notFound },
+            registerHandler: { /* no throw, yet status stayed .notFound */ },
+            unregisterHandler: { expect(false, "Must not unregister on ON") },
+            openSettingsHandler: { expect(false, "Must not open settings when .notFound") },
+            errorHandler: { capturedErrors.append($0) }
+        )
+        expect(!manualFailSilentNotFound && settings.launchAtLoginIntent == .disabled && (capturedErrors.first as? LoginItemOperationError) == .serviceNotFound,
+               "Non-throwing manual enable staying .notFound must report .serviceNotFound via errorHandler (R2-P3-01)")
+
+        // 9e. P1-02 & R2-P3-02: Confirmed enable -> failed recovery -> Retry button works AND Cancel via toggle OFF works!
         var liveToggleStatus: LoginItemServiceStatus = .notRegistered
         let manualSuccess = settings.setLaunchAtLogin(
             true,
@@ -5153,17 +5237,29 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         expect(manualSuccess && settings.launchAtLoginIntent == .enabled && settings.launchAtLoginDisplayState(statusProvider: { liveToggleStatus }) == .enabled,
                "Confirmed manual enable must persist .enabled and display .enabled")
 
-        // Now simulate macOS dropping registration + startup recovery throwing error
+        // Simulate macOS dropping registration + first startup attempt throwing error, then Retry button succeeding!
         liveToggleStatus = .notRegistered
+        var attemptCount = 0
         var failedDeferred: (() -> Void)?
         var failedShownReason: LoginItemAlertReason?
+        var failedActions: LoginItemAlertActions?
         let failedStartup = settings.recoverLaunchAtLoginIfNeeded(
             isAppBundle: true,
             osBuild: build2740,
             statusProvider: { liveToggleStatus },
-            registerHandler: { throw MockSMError.invalidSignature },
+            registerHandler: {
+                attemptCount += 1
+                if attemptCount == 1 {
+                    throw MockSMError.invalidSignature
+                }
+                liveToggleStatus = .enabled
+            },
             scheduleDeferredPrompt: { work in failedDeferred = work },
-            alertPresenter: { reason, _ in failedShownReason = reason }
+            alertPresenter: { reason, actions in
+                failedShownReason = reason
+                failedActions = actions
+            },
+            retryErrorHandler: { _ in expect(false, "Second attempt (Retry) should succeed") }
         )
         expect(failedStartup == .scheduledPrompt(.registrationFailed(errorDescription: "Invalid bundle signature")),
                "Failed startup recovery must schedule .registrationFailed with preserved errorDescription")
@@ -5173,7 +5269,13 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         expect(settings.launchAtLoginDisplayState(statusProvider: { liveToggleStatus }) == .recoveryPending,
                "Failed recovery with stored .enabled intent must surface .recoveryPending in UI so user can cancel")
 
-        // User clicks checked pending checkbox / menu item -> calls setLaunchAtLogin(false) -> cancels pending recovery cleanly!
+        // User clicks "Try Again" on the failed-recovery alert (R2-P3-02)
+        failedActions?.retry()
+        expect(attemptCount == 2 && liveToggleStatus == .enabled && settings.launchAtLoginDisplayState(statusProvider: { liveToggleStatus }) == .enabled,
+               "Try Again action on failed-recovery alert must retry registration and restore .enabled (R2-P3-02)")
+
+        // Now drop again and verify user can cancel .recoveryPending directly via toggle OFF
+        liveToggleStatus = .notRegistered
         let cancelPending = settings.setLaunchAtLogin(
             false,
             statusProvider: { liveToggleStatus },
@@ -5193,7 +5295,7 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         expect(false, "Failed to allocate isolated UserDefaults suite for v1.14.1 tests")
     }
 
-    // 10. P1-01 & P2-04: Isolated temp-directory legacy LaunchAgent migration tests (zero access to ~/Library/LaunchAgents)
+    // 10. P1-01, P2-04, R2-P2-01 & R2-P2-02: Isolated temp-directory legacy LaunchAgent tests (zero access to ~/Library/LaunchAgents)
     let fm = FileManager.default
     let tempDir = fm.temporaryDirectory.appendingPathComponent("msd_legacy_test_\(UUID().uuidString)", isDirectory: true)
     let legacySuiteName = "io.github.fgomsan.MultiScreenDock.tests.v1141.legacy.\(UUID().uuidString)"
@@ -5206,7 +5308,25 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
 
         let fakePlist = tempDir.appendingPathComponent("io.github.fgomsan.multiscreendock.plist")
 
-        // 10a. Legacy plist + explicit .disabled -> removes stale plist, MUST respect .disabled, 0 register calls!
+        // 10a. R2-P2-01: Revoked / disabled / indeterminate legacy plist when .unset MUST NOT infer .enabled or call register()!
+        for revokedLegacyStatus in [LoginItemServiceStatus.requiresApproval, .notRegistered, .notFound] {
+            try? Data("<plist/>".utf8).write(to: fakePlist)
+            let sRevoked = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+            sRevoked.launchAtLoginIntent = .unset
+            var revokedRegCalls = 0
+            let revokedOutcome = sRevoked.recoverLaunchAtLoginIfNeeded(
+                isAppBundle: true,
+                osBuild: build2731,
+                statusProvider: { .notRegistered },
+                legacyStatusProvider: { _ in revokedLegacyStatus },
+                registerHandler: { revokedRegCalls += 1 },
+                alertPresenter: { _, _ in expect(false, "Must not prompt for revoked legacy plist") }
+            )
+            expect(revokedOutcome == .noActionNeeded && sRevoked.launchAtLoginIntent == .unset && revokedRegCalls == 0,
+                   "Legacy plist with status \(revokedLegacyStatus) must NEVER infer .enabled or call register() (R2-P2-01)")
+        }
+
+        // 10b. P2-04: Explicit .disabled + legacy plist -> removes stale plist, keeps .disabled, 0 register calls!
         try? Data("<plist/>".utf8).write(to: fakePlist)
         let sDisabled = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
         sDisabled.launchAtLoginIntent = .disabled
@@ -5215,37 +5335,80 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
             isAppBundle: true,
             osBuild: build2731,
             statusProvider: { .notRegistered },
+            legacyStatusProvider: { _ in .enabled },
             registerHandler: { disabledRegCalls += 1 },
             alertPresenter: { _, _ in expect(false, "Must not prompt when explicitly .disabled") }
         )
         expect(disabledMigrOutcome == .noActionNeeded && sDisabled.launchAtLoginIntent == .disabled && disabledRegCalls == 0 && !fm.fileExists(atPath: fakePlist.path),
                "Legacy plist cleanup must respect explicit .disabled intent and make 0 register calls (P2-04)")
 
-        // 10b. Legacy plist + .unset + failing register -> promotes .enabled, removes plist, attempts register EXACTLY ONCE (no double register!)
+        // 10c. R2-P2-02: Working legacy plist (.enabled) + modern .notFound -> PRESERVES legacy plist intact!
         try? Data("<plist/>".utf8).write(to: fakePlist)
-        sDisabled.launchAtLoginIntent = .unset
-        var singleRegCalls = 0
-        enum MigrErr: Error { case denied }
-        let singleMigrOutcome = sDisabled.recoverLaunchAtLoginIfNeeded(
+        let sNotFound = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sNotFound.launchAtLoginIntent = .unset
+        let notFoundOutcome = sNotFound.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { .notFound },
+            legacyStatusProvider: { _ in .enabled },
+            registerHandler: { expect(false, "Must not register when modern service is .notFound") },
+            alertPresenter: { _, _ in expect(false, "Must not prompt on .notFound") }
+        )
+        expect(notFoundOutcome == .serviceNotFound && fm.fileExists(atPath: fakePlist.path) && sNotFound.launchAtLoginIntent == .unset,
+               "Migration when modern service is .notFound must PRESERVE working legacy plist intact (R2-P2-02)")
+
+        // 10d. R2-P2-02: Working legacy plist (.enabled) + failing register() -> PRESERVES legacy plist intact & makes only 1 register call!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sFailMigr = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sFailMigr.launchAtLoginIntent = .unset
+        var failMigrRegCalls = 0
+        enum MigrErr: LocalizedError {
+            case denied
+            var errorDescription: String? { "Registration denied" }
+        }
+        let failMigrOutcome = sFailMigr.recoverLaunchAtLoginIfNeeded(
             isAppBundle: true,
             osBuild: build2731,
             statusProvider: { .notRegistered },
+            legacyStatusProvider: { _ in .enabled },
             registerHandler: {
-                singleRegCalls += 1
+                failMigrRegCalls += 1
+                expect(fm.fileExists(atPath: fakePlist.path),
+                       "Legacy plist MUST still exist on disk while attempting modern register() (R2-P2-02)")
                 throw MigrErr.denied
             },
-            scheduleDeferredPrompt: { _ in },
             alertPresenter: { _, _ in }
         )
-        expect(singleRegCalls == 1 && sDisabled.launchAtLoginIntent == .enabled && !fm.fileExists(atPath: fakePlist.path),
-               "Legacy migration + startup recovery must call register() at most ONCE per launch (P2-04)")
-        if case .scheduledPrompt(.registrationFailed) = singleMigrOutcome {
-            expect(true, "Single failed migration register schedules .registrationFailed cleanly")
-        } else {
-            expect(false, "Expected .scheduledPrompt(.registrationFailed), got \(singleMigrOutcome)")
-        }
+        expect(failMigrOutcome == .legacyMigrationIncompletePreservedLegacy(errorDescription: "Registration denied")
+               && failMigrRegCalls == 1
+               && fm.fileExists(atPath: fakePlist.path)
+               && sFailMigr.launchAtLoginIntent == .unset,
+               "Failed migration register() must preserve working legacy plist intact with 1 register call (R2-P2-02)")
 
-        // 10c. Unremovable legacy plist (read-only temp directory) + .unset -> checks removal outcome, does NOT promote .enabled or register!
+        // 10e. R2-P2-02: Working legacy plist (.enabled) + succeeding register() -> registers FIRST, THEN deletes legacy plist & persists .enabled!
+        try? Data("<plist/>".utf8).write(to: fakePlist)
+        let sOkMigr = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: fakePlist)
+        sOkMigr.launchAtLoginIntent = .unset
+        var modernMigrStatus: LoginItemServiceStatus = .notRegistered
+        var plistExistedDuringRegister = false
+        let okMigrOutcome = sOkMigr.recoverLaunchAtLoginIfNeeded(
+            isAppBundle: true,
+            osBuild: build2731,
+            statusProvider: { modernMigrStatus },
+            legacyStatusProvider: { _ in .enabled },
+            registerHandler: {
+                plistExistedDuringRegister = fm.fileExists(atPath: fakePlist.path)
+                modernMigrStatus = .enabled
+            },
+            alertPresenter: { _, _ in expect(false, "Silent migration success must not prompt") }
+        )
+        expect(okMigrOutcome == .recoveredSilently
+               && plistExistedDuringRegister
+               && !fm.fileExists(atPath: fakePlist.path)
+               && sOkMigr.launchAtLoginIntent == .enabled,
+               "Successful legacy migration must register modern FIRST, then persist .enabled and remove legacy plist (R2-P2-02)")
+
+        // 10f. R2-P2-02: Disabling Launch at Login when legacy plist cannot be deleted MUST report error and return false!
         let roDir = tempDir.appendingPathComponent("readonly_agents", isDirectory: true)
         let lockedPlist = roDir.appendingPathComponent("io.github.fgomsan.multiscreendock.plist")
         if (try? fm.createDirectory(at: roDir, withIntermediateDirectories: true)) != nil {
@@ -5255,26 +5418,26 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
                 try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
             }
             let sLocked = DockSettings(defaults: legacySuite, legacyLaunchAgentURL: lockedPlist)
-            sLocked.launchAtLoginIntent = .unset
-            var lockedRegCalls = 0
-            let lockedOutcome = sLocked.recoverLaunchAtLoginIfNeeded(
-                isAppBundle: true,
-                osBuild: build2731,
+            var disableErrors: [Error] = []
+            let disableResult = sLocked.setLaunchAtLogin(
+                false,
                 statusProvider: { .notRegistered },
-                registerHandler: { lockedRegCalls += 1 },
-                alertPresenter: { _, _ in expect(false, "Must not prompt when migration removal failed") }
+                unregisterHandler: { expect(false, "Modern is .notRegistered") },
+                errorHandler: { disableErrors.append($0) }
             )
-            // Note: root user can unlink inside 0o555; only assert when unprivileged deletion actually failed
+            // Unprivileged deletion fails inside 0o555 directory; verify error is reported and UI reflects active legacy plist
             if fm.fileExists(atPath: lockedPlist.path) {
-                expect(lockedOutcome == .noActionNeeded && sLocked.launchAtLoginIntent == .unset && lockedRegCalls == 0,
-                       "If legacy plist removal fails, migration must NOT promote .enabled or double-register (P2-04)")
+                expect(!disableResult && disableErrors.count == 1 && sLocked.launchAtLoginIntent == .disabled,
+                       "Disabling when legacy plist removal fails must return false and surface error (R2-P2-02)")
+                expect(sLocked.launchAtLoginDisplayState(statusProvider: { .notRegistered }, legacyStatusProvider: { _ in .enabled }) == .enabled,
+                       "While unremovable active legacy plist stays on disk, display state must honestly report .enabled (R2-P2-02)")
             }
         }
     } else {
         expect(false, "Failed to create isolated temp directory for legacy migration tests")
     }
 
-    // 11. P3-02 & P2-01: All 8 languages localized, neutral phrasing, exact ES/PT terminology & checkbox width budgets
+    // 11. P3-02, P2-01 & R2-P3-02: All 8 languages localized, neutral phrasing, exact ES/PT terminology, retry UX & checkbox width budgets
     let prevOverride = L10n.overrideLanguageForTesting
     defer { L10n.overrideLanguageForTesting = prevOverride }
     let checkboxTextBudget = PreferencesWindowController.fixedWidth - 36 - 32 - 24 // 508 pt
@@ -5285,6 +5448,9 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
     var approvalMessages = Set<String>()
     var failedTitles = Set<String>()
     var failedMessages = Set<String>()
+    var retryBtns = Set<String>()
+    var registerUnconfirmedMsgs = Set<String>()
+    var disableIncompleteMsgs = Set<String>()
     var openBtns = Set<String>()
     var keepOffBtns = Set<String>()
     var laterBtns = Set<String>()
@@ -5296,26 +5462,35 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         let appMsg = L10n.loginItemRecoveryRequiresApprovalMessage
         let failTitle = L10n.loginItemRecoveryFailedTitle
         let failMsg = L10n.loginItemRecoveryFailedMessage
+        let retryBtn = L10n.loginItemRetryBtn
+        let regUnconfirmed = L10n.loginItemRegisterUnconfirmedMessage
+        let disIncomplete = L10n.loginItemDisableIncompleteMessage
         let openBtn = L10n.openLoginItemsSettingsBtn
         let keepOffBtn = L10n.loginItemKeepOffBtn
         let laterBtn = L10n.laterButton
 
-        expect(!pendingBadge.isEmpty && !appTitle.isEmpty && !appMsg.isEmpty && !failTitle.isEmpty && !failMsg.isEmpty && !openBtn.isEmpty && !keepOffBtn.isEmpty && !laterBtn.isEmpty,
+        expect(!pendingBadge.isEmpty && !appTitle.isEmpty && !appMsg.isEmpty && !failTitle.isEmpty && !failMsg.isEmpty
+               && !retryBtn.isEmpty && !regUnconfirmed.isEmpty && !disIncomplete.isEmpty
+               && !openBtn.isEmpty && !keepOffBtn.isEmpty && !laterBtn.isEmpty,
                "All Launch at Login recovery strings must be non-empty for \(lang.rawValue)")
-        expect(appMsg.contains("MultiScreenDock") && failMsg.contains("MultiScreenDock"),
-               "Both recovery messages for \(lang.rawValue) must reference MultiScreenDock")
+        expect(appMsg.contains("MultiScreenDock") && failMsg.contains("MultiScreenDock") && regUnconfirmed.contains("MultiScreenDock"),
+               "Recovery and error messages for \(lang.rawValue) must reference MultiScreenDock")
 
         // Verify neutral phrasing (no false blame on macOS update)
         let lowerApp = appMsg.lowercased()
         expect(!lowerApp.contains("update") && !lowerApp.contains("actualización") && !lowerApp.contains("mise à jour") && !lowerApp.contains("aktualisierung") && !lowerApp.contains("atualização") && !lowerApp.contains("aggiornamento") && !lowerApp.contains("アップデート") && !lowerApp.contains("更新"),
                "Approval message for \(lang.rawValue) must be neutral and not falsely blame a macOS update (P2-01)")
 
+        // R2-P3-02: Failed message must reference the Try Again button text directly
+        expect(failMsg.contains(retryBtn),
+               "Failed recovery message for \(lang.rawValue) must match the '\(retryBtn)' retry action cleanly (R2-P3-02)")
+
         if lang == .es {
             expect(appMsg.contains("al iniciar sesión") && !appMsg.contains("arrancar") && failMsg.contains("al iniciar sesión"),
                    "Spanish strings must use 'al iniciar sesión' (P3-02)")
         }
         if lang == .pt {
-            expect(appMsg.contains("Itens de Início de Sessão") && failMsg.contains("Itens de Início de Sessão") && openBtn.contains("Itens de Início de Sessão"),
+            expect(appMsg.contains("Itens de Início de Sessão") && disIncomplete.contains("Itens de Início de Sessão") && openBtn.contains("Itens de Início de Sessão"),
                    "Portuguese strings must use official 'Itens de Início de Sessão' terminology (P3-02)")
         }
 
@@ -5324,6 +5499,9 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
         approvalMessages.insert(appMsg)
         failedTitles.insert(failTitle)
         failedMessages.insert(failMsg)
+        retryBtns.insert(retryBtn)
+        registerUnconfirmedMsgs.insert(regUnconfirmed)
+        disableIncompleteMsgs.insert(disIncomplete)
         openBtns.insert(openBtn)
         keepOffBtns.insert(keepOffBtn)
         laterBtns.insert(laterBtn)
@@ -5340,6 +5518,9 @@ func testV1141LoginItemRecoveryStateMachineAndLocalization() {
     expect(approvalMessages.count == 8, "All 8 languages must have distinct loginItemRecoveryRequiresApprovalMessage translations")
     expect(failedTitles.count == 8, "All 8 languages must have distinct loginItemRecoveryFailedTitle translations")
     expect(failedMessages.count == 8, "All 8 languages must have distinct loginItemRecoveryFailedMessage translations")
+    expect(retryBtns.count == 8, "All 8 languages must have distinct loginItemRetryBtn translations")
+    expect(registerUnconfirmedMsgs.count == 8, "All 8 languages must have distinct loginItemRegisterUnconfirmedMessage translations")
+    expect(disableIncompleteMsgs.count == 8, "All 8 languages must have distinct loginItemDisableIncompleteMessage translations")
     expect(openBtns.count == 8, "All 8 languages must have distinct openLoginItemsSettingsBtn translations")
     expect(keepOffBtns.count == 8, "All 8 languages must have distinct loginItemKeepOffBtn translations")
     expect(laterBtns.count == 8, "All 8 languages must have distinct laterButton translations")

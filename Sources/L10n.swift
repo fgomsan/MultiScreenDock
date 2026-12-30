@@ -1142,6 +1142,162 @@ enum L10n {
         )
     }
 
+    static var loginItemRecoveryPendingBadge: String {
+        tr(
+            en: " (Pending — click to turn off)",
+            es: " (Pendiente — clic para desactivar)",
+            fr: " (En attente — cliquer pour désactiver)",
+            de: " (Ausstehend — zum Deaktivieren klicken)",
+            pt: " (Pendente — clique para desativar)",
+            it: " (In sospeso — clicca per disattivare)",
+            ja: "（保留中・クリックでオフ）",
+            zh: "（待恢复 · 点击关闭）"
+        )
+    }
+
+    static var loginItemRecoveryRequiresApprovalTitle: String {
+        tr(
+            en: "Launch at Login Is Turned Off in System Settings",
+            es: "El inicio automático está desactivado en Ajustes del Sistema",
+            fr: "L’ouverture à la connexion est désactivée dans Réglages Système",
+            de: "„Bei der Anmeldung öffnen“ ist in den Systemeinstellungen deaktiviert",
+            pt: "Iniciar com o Mac está desativado nos Ajustes do Sistema",
+            it: "L’apertura al login è disattivata in Impostazioni di Sistema",
+            ja: "システム設定で「ログイン時に開く」がオフになっています",
+            zh: "“登录时自动打开”已在系统设置中关闭"
+        )
+    }
+
+    static var loginItemRecoveryRequiresApprovalMessage: String {
+        tr(
+            en: "MultiScreenDock is set to launch at login, but macOS currently has it turned off or waiting for approval in System Settings → General → Login Items.\n\nIf you want MultiScreenDock to start automatically when you log in, enable it in Login Items settings. If you turned it off intentionally, choose Keep Off.",
+            es: "MultiScreenDock está configurado para abrirse al iniciar sesión, pero macOS lo tiene actualmente desactivado o pendiente de aprobación en Ajustes del Sistema → General → Ítems de inicio.\n\nSi quieres que se abra automáticamente al iniciar sesión, actívalo en Ajustes de Inicio. Si lo desactivaste a propósito, elige Mantener desactivado.",
+            fr: "MultiScreenDock est configuré pour s’ouvrir à la connexion, mais macOS l’a actuellement désactivé ou mis en attente d’autorisation dans Réglages Système → Général → Ouverture.\n\nSi vous souhaitez qu’il démarre automatiquement à la connexion, activez-le dans les réglages d’ouverture. Si vous l’avez désactivé volontairement, choisissez Laisser désactivé.",
+            de: "MultiScreenDock ist so eingestellt, dass es bei der Anmeldung geöffnet wird, aber in macOS ist es derzeit unter Systemeinstellungen → Allgemein → Anmeldeobjekte deaktiviert oder wartet auf Freigabe.\n\nAktiviere MultiScreenDock dort für den automatischen Start, oder wähle „Aus lassen“, wenn du es absichtlich deaktiviert hast.",
+            pt: "O MultiScreenDock está configurado para abrir ao iniciar sessão, mas no macOS ele está desativado ou aguardando aprovação em Ajustes do Sistema → Geral → Itens de Início de Sessão.\n\nSe quiser que ele abra automaticamente ao iniciar sessão, ative-o em Itens de Início de Sessão. Se você desativou de propósito, escolha Manter desativado.",
+            it: "MultiScreenDock è configurato per aprirsi al login, ma su macOS risulta attualmente disattivato o in attesa di approvazione in Impostazioni di Sistema → Generali → Elementi login.\n\nSe vuoi che si avvii automaticamente al login, abilitalo in Elementi login. Se lo hai disattivato volontariamente, scegli Mantieni disattivato.",
+            ja: "MultiScreenDock はログイン時に開く設定になっていますが、macOS の「システム設定 → 一般 → ログイン項目」で現在オフになっているか承認待ちの状態です。\n\n自動起動させたい場合はログイン項目の設定で有効にしてください。意図的にオフにした場合は「オフのままにする」を選んでください。",
+            zh: "MultiScreenDock 已设为登录时自动打开，但在 macOS 的“系统设置 → 通用 → 登录项”中目前处于关闭或等待批准状态。\n\n如需开机登录后自动启动，请在登录项设置中重新启用；如果您是有意关闭的，请选择“保持关闭”。"
+        )
+    }
+
+    static var loginItemRecoveryFailedTitle: String {
+        tr(
+            en: "Could Not Restore Launch at Login",
+            es: "No se pudo restaurar el inicio automático",
+            fr: "Impossible de restaurer l’ouverture à la connexion",
+            de: "„Bei der Anmeldung öffnen“ konnte nicht wiederhergestellt werden",
+            pt: "Não foi possível restaurar o início automático",
+            it: "Impossibile ripristinare l’apertura al login",
+            ja: "「ログイン時に開く」を復元できませんでした",
+            zh: "无法恢复“登录时自动打开”"
+        )
+    }
+
+    static var loginItemRecoveryFailedMessage: String {
+        tr(
+            en: "MultiScreenDock is set to launch at login, but macOS could not automatically re-register it.\n\nMake sure MultiScreenDock is in your Applications folder, then choose Try Again (or uncheck and re-check Launch at Login in Preferences). Choose Keep Off if you no longer want automatic startup.",
+            es: "MultiScreenDock está configurado para abrirse al iniciar sesión, pero macOS no pudo volver a registrarlo automáticamente.\n\nComprueba que MultiScreenDock esté en la carpeta Aplicaciones y pulsa Reintentar (o desmarca y vuelve a marcar la opción en Preferencias). Elige Mantener desactivado si ya no quieres que se abra al iniciar sesión.",
+            fr: "MultiScreenDock est configuré pour s’ouvrir à la connexion, mais macOS n’a pas pu le réenregistrer automatiquement.\n\nVérifiez que MultiScreenDock se trouve dans le dossier Applications, puis cliquez sur Réessayer (ou décochez puis recochez l’option dans Préférences). Choisissez Laisser désactivé si vous ne souhaitez plus le démarrage automatique.",
+            de: "MultiScreenDock ist für den automatischen Start bei der Anmeldung eingestellt, konnte von macOS jedoch nicht automatisch erneut registriert werden.\n\nStelle sicher, dass MultiScreenDock im Ordner „Programme“ liegt, und klicke auf „Erneut versuchen“ (oder deaktiviere und aktiviere die Option erneut in den Einstellungen). Wähle „Aus lassen“, wenn kein automatischer Start mehr gewünscht ist.",
+            pt: "O MultiScreenDock está configurado para abrir ao iniciar sessão, mas o macOS não conseguiu registrá-lo novamente de forma automática.\n\nVerifique se o MultiScreenDock está na pasta Aplicativos e clique em Tentar Novamente (ou desmarque e marque novamente a opção em Preferências). Escolha Manter desativado se não quiser mais o início automático.",
+            it: "MultiScreenDock è configurato per aprirsi al login, ma macOS non è riuscito a registrarlo di nuovo automaticamente.\n\nVerifica che MultiScreenDock sia nella cartella Applicazioni e fai clic su Riprova (oppure deseleziona e riseleziona l’opzione in Preferenze). Scegli Mantieni disattivato se non desideri più l’avvio automatico.",
+            ja: "MultiScreenDock はログイン時に開く設定になっていますが、macOS で自動的に再登録できませんでした。\n\nMultiScreenDock が「アプリケーション」フォルダにあることを確認し、「再試行」をクリックしてください（または環境設定で一度オフにしてからオンに戻してください）。自動起動が不要な場合は「オフのままにする」を選んでください。",
+            zh: "MultiScreenDock 已设为登录时自动打开，但 macOS 无法自动重新注册该登录项。\n\n请确认 MultiScreenDock 位于“应用程序”文件夹中，然后点按“重试”（或在偏好设置中先取消勾选再重新勾选）。如果不再需要自动启动，请选择“保持关闭”。"
+        )
+    }
+
+    static var loginItemRetryBtn: String {
+        tr(
+            en: "Try Again",
+            es: "Reintentar",
+            fr: "Réessayer",
+            de: "Erneut versuchen",
+            pt: "Tentar Novamente",
+            it: "Riprova",
+            ja: "再試行",
+            zh: "重试"
+        )
+    }
+
+    static var loginItemRegisterUnconfirmedMessage: String {
+        tr(
+            en: "macOS did not confirm Launch at Login registration. Make sure MultiScreenDock is installed in the Applications folder and try again.",
+            es: "macOS no confirmó el registro del inicio automático. Comprueba que MultiScreenDock esté instalado en la carpeta Aplicaciones e inténtalo de nuevo.",
+            fr: "macOS n’a pas confirmé l’enregistrement de l’ouverture à la connexion. Vérifiez que MultiScreenDock est installé dans le dossier Applications et réessayez.",
+            de: "macOS hat die Registrierung des Anmeldeobjekts nicht bestätigt. Stelle sicher, dass MultiScreenDock im Ordner „Programme“ installiert ist, und versuche es erneut.",
+            pt: "O macOS não confirmou o registro de início automático. Verifique se o MultiScreenDock está instalado na pasta Aplicativos e tente novamente.",
+            it: "macOS non ha confermato la registrazione dell’apertura al login. Verifica che MultiScreenDock sia nella cartella Applicazioni e riprova.",
+            ja: "macOS でログイン項目の登録が確認されませんでした。MultiScreenDock が「アプリケーション」フォルダにインストールされていることを確認して、もう一度お試しください。",
+            zh: "macOS 未确认登录项注册。请确认 MultiScreenDock 已安装在“应用程序”文件夹中，然后重试。"
+        )
+    }
+
+    static var loginItemDisableIncompleteMessage: String {
+        tr(
+            en: "Your preference to keep Launch at Login off was saved, but macOS could not automatically remove the existing Login Item. Open Login Items settings to remove it manually.",
+            es: "Se guardó tu preferencia de mantener el inicio automático desactivado, pero macOS no pudo eliminar automáticamente el elemento de inicio existente. Abre los Ajustes de Inicio para quitarlo manualmente.",
+            fr: "Votre préférence de désactivation a été enregistrée, mais macOS n’a pas pu supprimer automatiquement l’élément d’ouverture existant. Ouvrez les réglages d’ouverture pour le retirer manuellement.",
+            de: "Deine Einstellung, den automatischen Start auszuschalten, wurde gespeichert, aber macOS konnte das vorhandene Anmeldeobjekt nicht automatisch entfernen. Öffne die Anmeldeobjekte, um es manuell zu entfernen.",
+            pt: "Sua preferência de manter o início automático desativado foi salva, mas o macOS não conseguiu remover automaticamente o item existente. Abra Itens de Início de Sessão para removê-lo manualmente.",
+            it: "La tua preferenza di mantenere disattivata l’apertura al login è stata salvata, ma macOS non è riuscito a rimuovere automaticamente l’elemento esistente. Apri Elementi login per rimuoverlo manualmente.",
+            ja: "ログイン時に開かない設定は保存されましたが、既存のログイン項目を macOS が自動的に削除できませんでした。ログイン項目の設定を開いて手動で削除してください。",
+            zh: "已保存关闭“登录时自动打开”的偏好设置，但 macOS 无法自动移除现有的登录项。请打开登录项设置手动将其移除。"
+        )
+    }
+
+    static var loginItemLegacyCleanupTitle: String {
+        tr(
+            en: "Legacy Login Item Still Present",
+            es: "Ítem de inicio antiguo pendiente",
+            fr: "Ancien élément d’ouverture encore présent",
+            de: "Altes Anmeldeobjekt noch vorhanden",
+            pt: "Item de início antigo ainda presente",
+            it: "Vecchio elemento di login ancora presente",
+            ja: "古いログイン項目が残っています",
+            zh: "旧登录项仍然存在"
+        )
+    }
+
+    static var loginItemLegacyCleanupPendingMessage: String {
+        tr(
+            en: "MultiScreenDock enabled Launch at Login, but could not remove the older LaunchAgent file automatically. It will retry cleanup automatically, or you can remove ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manually.",
+            es: "MultiScreenDock activó el inicio automático, pero no pudo eliminar automáticamente el archivo LaunchAgent anterior. Reintentará limpiarlo automáticamente, o puedes borrar ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manualmente.",
+            fr: "MultiScreenDock a activé l’ouverture à la connexion, mais n’a pas pu supprimer automatiquement l’ancien fichier LaunchAgent. Le nettoyage sera retenté automatiquement, ou vous pouvez supprimer ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manuellement.",
+            de: "MultiScreenDock hat „Bei der Anmeldung öffnen“ aktiviert, konnte die ältere LaunchAgent-Datei jedoch nicht automatisch entfernen. Die Bereinigung wird automatisch erneut versucht, oder du kannst ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manuell löschen.",
+            pt: "O MultiScreenDock ativou o início automático, mas não conseguiu remover automaticamente o arquivo LaunchAgent antigo. A limpeza será tentada novamente de forma automática, ou você pode remover ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist manualmente.",
+            it: "MultiScreenDock ha attivato l’apertura al login, ma non è riuscito a rimuovere automaticamente il vecchio file LaunchAgent. Riproverà la pulizia automaticamente, oppure puoi eliminare manualmente ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist.",
+            ja: "MultiScreenDock の「ログイン時に開く」は有効になりましたが、古い LaunchAgent ファイルを自動的に削除できませんでした。自動的に再試行されますが、~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist を手動で削除することもできます。",
+            zh: "MultiScreenDock 已启用“登录时自动打开”，但无法自动移除旧的 LaunchAgent 文件。应用会自动重试清理，您也可以手动删除 ~/Library/LaunchAgents/io.github.fgomsan.multiscreendock.plist。"
+        )
+    }
+
+    static var openLoginItemsSettingsBtn: String {
+        tr(
+            en: "Open Login Items Settings",
+            es: "Abrir Ajustes de Inicio",
+            fr: "Ouvrir les réglages d’ouverture",
+            de: "Anmeldeobjekte öffnen",
+            pt: "Abrir Itens de Início de Sessão",
+            it: "Apri Elementi login",
+            ja: "ログイン項目の設定を開く",
+            zh: "打开登录项设置"
+        )
+    }
+
+    static var loginItemKeepOffBtn: String {
+        tr(
+            en: "Keep Off",
+            es: "Mantener desactivado",
+            fr: "Laisser désactivé",
+            de: "Aus lassen",
+            pt: "Manter desativado",
+            it: "Mantieni disattivato",
+            ja: "オフのままにする",
+            zh: "保持关闭"
+        )
+    }
+
     // MARK: - Feedback & Updates (v1.3.5)
     static var suggestImprovement: String {
         tr(

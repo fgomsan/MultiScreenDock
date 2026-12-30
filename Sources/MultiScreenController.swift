@@ -441,6 +441,11 @@ final class MultiScreenController {
         }
 
         let settings = DockSettings.shared
+        if settings.hasPendingLegacyCleanup {
+            if settings.reconcilePendingLegacyCleanupIfModernEnabled() == .removed {
+                PreferencesWindowController.shared.refreshIfVisible()
+            }
+        }
         let screens = NSScreen.screens
         let hasAnyEnabledScreen = screens.contains { settings.isScreenEnabled($0) }
 

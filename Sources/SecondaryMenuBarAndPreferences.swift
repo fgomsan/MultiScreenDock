@@ -1305,6 +1305,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        DockSettings.shared.reconcilePendingLegacyCleanupIfModernEnabled(force: true)
         if !isAdjustingIconSlider {
             reloadControlStates()
         }
@@ -1789,8 +1790,9 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         nativeAutohideCheckbox.title = L10n.hideNativeDock
         nativeAutohideCheckbox.state = s.isNativeDockAutohideEnabled ? .on : .off
 
-        launchAtLoginCheckbox.title = L10n.launchAtLogin
-        launchAtLoginCheckbox.state = s.launchAtLogin ? .on : .off
+        let loginDisplayState = s.launchAtLoginDisplayState()
+        launchAtLoginCheckbox.title = DockSettings.launchAtLoginControlTitle(for: loginDisplayState)
+        launchAtLoginCheckbox.state = (loginDisplayState != .off) ? .on : .off
 
         showMenuBarIconCheckbox.title = L10n.showMenuBarIcon
         showMenuBarIconCheckbox.state = s.showMenuBarIcon ? .on : .off
@@ -1962,7 +1964,7 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func onLaunchAtLoginToggled(_ sender: NSButton) {
-        DockSettings.shared.launchAtLogin = (sender.state == .on)
+        DockSettings.shared.setLaunchAtLogin(sender.state == .on)
         reloadControlStates()
     }
 

@@ -1,6 +1,7 @@
 # MultiScreenDock
 
 [![Website](https://img.shields.io/badge/website-multiscreendock.fgomsan.here.now-2563eb)](https://multiscreendock.fgomsan.here.now/)
+[![MultiScreenDock Pro v2.0](https://img.shields.io/badge/MultiScreenDock_Pro_v2.0-multiscreendock.com-7c3aed)](https://multiscreendock.com)
 [![Release](https://img.shields.io/github/v/release/fgomsan/MultiScreenDock)](https://github.com/fgomsan/MultiScreenDock/releases/latest)
 [![Mac App Store](https://img.shields.io/badge/Mac_App_Store-macOS_13%2B-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/multiscreendock/id6837227538)
 [![Apple Notarized](https://img.shields.io/badge/Apple-Notarized-34c759?logo=apple&logoColor=white)](https://github.com/fgomsan/MultiScreenDock/actions/workflows/notarize-release.yml)
@@ -14,7 +15,18 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.14.0
+> **Open-Source Pledge · MultiScreenDock `1.x` stays free & MIT forever.** Nothing in `v1.14.x` moves behind a paywall.
+>
+> **Need independent per-display Docks?** **[MultiScreenDock Pro v2.0 (macOS)](https://multiscreendock.com)** is out now as a separate standalone app: independent Docks per monitor (*Mirror*, *Custom Mirror*, *Independent*), local-screen windows first, bring/return windows from live previews (`⇄` / `↩`), automatic workstation profiles & Presentation Mode. One-time purchase (**€14.99 / $14.99** launch offer until Jan 13, 2027, then €19.99 / $19.99 · up to 3 Macs · no subscription · Apple notarized · zero telemetry). **Early Mac App Store buyers, Buy Me a Coffee supporters & PR contributors get Pro `v2.x` free** via `support@multiscreendock.com`.
+>
+> *Compromiso MIT: MultiScreenDock `1.x` sigue gratis y de código abierto para siempre. **[MultiScreenDock Pro v2.0](https://multiscreendock.com)** ya está disponible como app independiente de pago único (14,99 € / $14.99 hasta el 13/01/2027, hasta 3 Macs, sin suscripción; gratis para compradores tempranos del Mac App Store y apoyos en Buy Me a Coffee).*
+
+## What's New in v1.14.1
+
+- **Automatic Launch at Login (`SMAppService`) Recovery After macOS Updates (Direct / Homebrew & Mac App Store):** After certain macOS updates, `SMAppService.mainApp` can silently drop an app's Login Item registration even when **Launch at Login** was enabled. MultiScreenDock now records explicit tri-state intent (`.unset` / `.enabled` / `.disabled`), silently runs one background `register()` recovery when macOS resets it to `.notRegistered` (unified with legacy LaunchAgent cleanup), respects explicit **Off** strictly, and shows a single non-spammy guided alert per macOS build in all **8 languages** (`Open Login Items Settings`, `Later`, `Keep Off`) only if manual re-approval is needed.
+- **3,446 Automated CI Assertions:** Expanded test coverage for Launch at Login recovery, legacy migration, and single-screen startup handling.
+
+### Previous: v1.14.0
 
 - **Native macOS Opening Bounce Animation ([#16](https://github.com/fgomsan/MultiScreenDock/issues/16) · Direct / Homebrew & Mac App Store):** Clicking any closed application on your extra Docks (or launching it externally while the Dock is visible) now plays an authentic gravity-eased macOS Dock opening bounce across all revealed monitors in millisecond phase lock:
   - **Edge-Aware Physics & Synchronized Badges:** Bounces cleanly away from the active edge (**Bottom** ↑, **Left** →, **Right** ←) with proportional amplitude (`14–24 pt`), keeps notification badges locked to the bouncing icon, dynamically expands zero-jump panel headroom so neither icon apex nor badge ever clips (even alongside 120 Hz hover magnification), and lands smoothly via a `140 ms` gravity settle when the app finishes opening mid-hop — while keeping transparent headroom click-through for adjacent window controls and freezing panel geometry safely during Finder/FolderStack drag sessions.
@@ -116,7 +128,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.14.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.0/MultiScreenDock-v1.14.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.14.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.1/MultiScreenDock-v1.14.1-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -262,7 +274,11 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.14.0:**
+**Novedades en v1.14.1:**
+- **Recuperación automática de *Abrir al iniciar sesión* (`SMAppService`) tras actualizaciones de macOS (Directa/Homebrew y Mac App Store):** Si macOS pierde el registro de inicio de sesión tras una actualización, MultiScreenDock repara el estado automáticamente en segundo plano respetando siempre tu intención explícita (`Activado` / `Desactivado`) y muestra un único aviso guiado por versión de macOS en los **8 idiomas** únicamente si requiere reaprobación manual (**`3.446` aserciones automáticas en CI**).
+- **MultiScreenDock Pro v2.0 ya disponible:** Si necesitas Docks independientes por monitor, ventanas locales primero, traer/devolver ventanas desde miniaturas (`⇄`/`↩`), perfiles automáticos y Modo Presentación, visita **[multiscreendock.com](https://multiscreendock.com)** (`14,99 € / $14.99` pago único hasta el `13/01/2027`, hasta 3 Macs; `v1.x` sigue gratis y MIT para siempre; compradores tempranos de MAS y Buy Me a Coffee tienen Pro gratis vía `support@multiscreendock.com`).
+
+**Novedades previas en v1.14.0:**
 - **Animación nativa de apertura de aplicaciones ([#16](https://github.com/fgomsan/MultiScreenDock/issues/16) · Directa/Homebrew y Mac App Store):** Al abrir una app cerrada desde tus Docks secundarios (o externamente mientras el Dock está visible), su icono realiza ahora el rebote nativo con curva de gravedad de macOS sincronizado en fase entre todos los monitores visibles, adaptado al borde activo (**Abajo** ↑, **Izquierda** →, **Derecha** ←), con globos de notificación acoplados, aterrizaje suave de `140 ms`, expansión temporal sin recorte ni pérdida de *click-through* y bloqueo seguro de geometría durante arrastres de Finder/FolderStack.
 - **Ajuste de Apariencia en los 8 idiomas (activado por defecto):** Activa o desactiva **Animar apertura de aplicaciones** desde **Preferencias (`⌘,`)** o el menú de la barra; respeta al instante **Reducir movimiento** de macOS, aísla instancias por PID y funciona sin permisos adicionales tanto en la edición Directa/Homebrew como en el Mac App Store (**`3.271` aserciones automáticas en CI**).
 
@@ -292,7 +308,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.14.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.0/MultiScreenDock-v1.14.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.14.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.14.1/MultiScreenDock-v1.14.1-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos y privacidad.** El Dock principal y la edición del Mac App Store no piden Accesibilidad ni Grabación de Pantalla, no hacen conexiones de red y nunca registran pulsaciones de teclado. En la edición Directa/Homebrew, funciones opcionales como los menús en vivo de la barra superior, los globos rojos de notificación, los menús de clic derecho por app o las **Vistas previas de ventanas al pasar el cursor** (desactivadas por defecto) usan Accesibilidad y, solo si activas las miniaturas en vivo en macOS 14+, Grabación de Pantalla (`ScreenCaptureKit`, solo en RAM volátil: caché activa de `1,5 s` y respaldo máximo de `5 min` para ventanas minimizadas, purgadas al reposar, desactivar o salir; nunca en disco ni en red). La única conexión de red opcional en la edición Directa es comprobar si existe una nueva versión en GitHub Releases (`api.github.com`, cero telemetría ni analítica). macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

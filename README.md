@@ -1,7 +1,7 @@
 # MultiScreenDock
 
 [![Website](https://img.shields.io/badge/website-multiscreendock.fgomsan.here.now-2563eb)](https://multiscreendock.fgomsan.here.now/)
-[![MultiScreenDock Pro v2.0](https://img.shields.io/badge/MultiScreenDock_Pro_v2.0-multiscreendock.com-7c3aed)](https://multiscreendock.com)
+[![MultiScreenDock Pro v2.1](https://img.shields.io/badge/MultiScreenDock_Pro_v2.1-multiscreendock.com-7c3aed)](https://multiscreendock.com)
 [![Release](https://img.shields.io/github/v/release/fgomsan/MultiScreenDock)](https://github.com/fgomsan/MultiScreenDock/releases/latest)
 [![Mac App Store](https://img.shields.io/badge/Mac_App_Store-macOS_13%2B-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/multiscreendock/id6837227538)
 [![Apple Notarized](https://img.shields.io/badge/Apple-Notarized-34c759?logo=apple&logoColor=white)](https://github.com/fgomsan/MultiScreenDock/actions/workflows/notarize-release.yml)
@@ -17,11 +17,19 @@
 
 > **Open-Source Pledge · MultiScreenDock `1.x` stays free & MIT forever.** Nothing in `v1.14.x` moves behind a paywall.
 >
-> **Need independent per-display Docks?** **[MultiScreenDock Pro v2.0 (macOS)](https://multiscreendock.com)** is out now as a separate standalone app: independent Docks per monitor (*Mirror*, *Custom Mirror*, *Independent*), local-screen windows first, bring/return windows from live previews (`⇄` / `↩`), automatic workstation profiles & Presentation Mode. One-time purchase (**€14.99 / $14.99** launch offer until Jan 13, 2027, then €19.99 / $19.99 · up to 3 Macs · no subscription · Apple notarized · zero telemetry). **Early Mac App Store buyers, Buy Me a Coffee supporters & PR contributors get Pro `v2.x` free** via `support@multiscreendock.com`.
+> **Need independent per-display Docks?** **[MultiScreenDock Pro v2.1.0 (macOS)](https://multiscreendock.com)** is out now as a separate standalone app: independent Docks per monitor (*Mirror*, *Custom Mirror*, *Independent*), **visible window count pills (`2…9+`)**, local-screen windows first, **Bring/Return (`⇄` / `↩`)** & **Move All Windows with 1-click Undo**, **live RAM & CPU HUD**, opt-in **music controls for 16 players** (Apple Music, Spotify, TIDAL, VLC, IINA, Audirvāna, Roon, Qobuz & more), automatic workstation profiles & Presentation Mode. One-time purchase (**€14.99 / $14.99** launch offer until Jan 13, 2027, then €19.99 / $19.99 · up to 3 Macs · no subscription · Apple notarized · zero telemetry). **Early Mac App Store buyers, Buy Me a Coffee supporters & PR contributors get Pro `v2.x` free** via `support@multiscreendock.com`.
 >
-> *Compromiso MIT: MultiScreenDock `1.x` sigue gratis y de código abierto para siempre. **[MultiScreenDock Pro v2.0](https://multiscreendock.com)** ya está disponible como app independiente de pago único (14,99 € / $14.99 hasta el 13/01/2027, hasta 3 Macs, sin suscripción; gratis para compradores tempranos del Mac App Store y apoyos en Buy Me a Coffee).*
+> *Compromiso MIT: MultiScreenDock `1.x` sigue gratis y de código abierto para siempre. **[MultiScreenDock Pro v2.1.0](https://multiscreendock.com)** ya está disponible como app independiente de pago único (14,99 € / $14.99 hasta el 13/01/2027, hasta 3 Macs, sin suscripción; gratis para compradores tempranos del Mac App Store y apoyos en Buy Me a Coffee).*
 
-## What's New in v1.14.1
+## What's New in v1.14.2
+
+- **Instant Dock Refresh on App Quit (Direct / Homebrew & Mac App Store):** Closing an app from the secondary Dock or externally now updates running dots and icons immediately instead of waiting on delayed termination notifications or polling:
+  - Kernel-level `DispatchSource.makeProcessSource(.exit)` watcher (`NOTE_EXIT`, 15 s cleanup timeout) triggered on right-click **Quit**.
+  - `NSWorkspace.shared.observe(\.runningApplications, options: [])` KVO paired with runloop-coalesced, zero-debounce refresh on `didTerminateApplicationNotification`.
+  - Disables implicit CoreAnimation fade on `dotLayer.isHidden` so the running indicator disappears instantly just like Apple's native Dock.
+  - 100 % public AppKit/Dispatch APIs, MIT-licensed, and Mac App Store App Sandbox compatible.
+
+### Previous: v1.14.1
 
 - **Automatic Launch at Login (`SMAppService`) Recovery After macOS Updates (Direct / Homebrew & Mac App Store):** After certain macOS updates, `SMAppService.mainApp` can silently drop an app's Login Item registration even when **Launch at Login** was enabled. MultiScreenDock now records explicit tri-state intent (`.unset` / `.enabled` / `.disabled`), silently runs one background `register()` recovery when macOS resets it to `.notRegistered` (unified with legacy LaunchAgent cleanup), respects explicit **Off** strictly, and shows a single non-spammy guided alert per macOS build in all **8 languages** (`Open Login Items Settings`, `Later`, `Keep Off`) only if manual re-approval is needed.
 - **3,446 Automated CI Assertions:** Expanded test coverage for Launch at Login recovery, legacy migration, and single-screen startup handling.

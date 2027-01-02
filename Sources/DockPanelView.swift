@@ -773,6 +773,9 @@ final class DockTileView: NSView {
     }
 
     func updateRunningDot() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         if item.isRunning {
             dotLayer.isHidden = false
             dotLayer.backgroundColor = DockThemePalette.current.runningDotColor(isFrontmost: item.isFrontmost).cgColor
@@ -1609,7 +1612,13 @@ final class DockTileView: NSView {
 
     @objc private func ctxQuitApp(_ sender: NSMenuItem) {
         guard let app = sender.representedObject as? NSRunningApplication else { return }
+        let pid = app.processIdentifier
         app.terminate()
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                MultiScreenController.shared.watchProcessExit(pid: pid, app: app)
+            }
+        }
     }
 
     @objc private func ctxEmptyTrash() {

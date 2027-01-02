@@ -109,12 +109,24 @@ final class MultiScreenController {
     private var clockTimer: Timer?
     private var isScreensAsleep: Bool = false
     private var workspaceDebounceWorkItem: DispatchWorkItem?
+    private var isImmediateQuitRefreshScheduled = false
+    private var runningAppsObservation: NSKeyValueObservation?
+    private var exitWatchSourcesByPID: [pid_t: DispatchSourceProcess] = [:]
+    private var exitWatchTimeoutsByPID: [pid_t: DispatchWorkItem] = [:]
     private var lastNativeInsetsSignature: String = ""
     private var lastRunningAppsSignature: String = ""
     private var lastKnownAccessibilityTrusted: Bool = LiveAppMenuIntrospector.isAccessibilityTrusted
     private var lastMouseEvalTime: CFAbsoluteTime = 0
 
     private init() {}
+
+    deinit {
+        runningAppsObservation?.invalidate()
+        for timeout in exitWatchTimeoutsByPID.values { timeout.cancel() }
+        exitWatchTimeoutsByPID.removeAll()
+        for src in exitWatchSourcesByPID.values { src.cancel() }
+        exitWatchSourcesByPID.removeAll()
+    }
 
     func start() {
         DockSettings.shared.migrateLegacyDisabledScreenKeysIfNeeded()
@@ -157,6 +169,18 @@ final class MultiScreenController {
         wsnc.addObserver(self, selector: #selector(handleScreensDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         wsnc.addObserver(self, selector: #selector(handleScreensDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
         wsnc.addObserver(self, selector: #selector(handleAccessibilityDisplayOptionsChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+
+        runningAppsObservation = NSWorkspace.shared.observe(\.runningApplications, options: []) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, !self.isScreensAsleep else { return }
+                    let currentSig = DockModelReader.shared.liveRegularAppsSignature()
+                    guard currentSig != self.lastRunningAppsSignature else { return }
+                    self.lastRunningAppsSignature = currentSig
+                    self.scheduleImmediateQuitRefresh()
+                }
+            }
+        }
 
         DistributedNotificationCenter.default().addObserver(
             self,
@@ -329,7 +353,68 @@ final class MultiScreenController {
     }
 
     @MainActor
+    private func scheduleImmediateQuitRefresh() {
+        workspaceDebounceWorkItem?.cancel()
+        workspaceDebounceWorkItem = nil
+        guard !isImmediateQuitRefreshScheduled else { return }
+        isImmediateQuitRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isImmediateQuitRefreshScheduled = false
+                guard !self.isScreensAsleep else { return }
+                DockBadgeReader.shared.refreshIfNeeded()
+                self.refreshAll(forceLayout: false)
+            }
+        }
+    }
+
+    @MainActor
+    func watchProcessExit(pid: pid_t, app: NSRunningApplication? = nil) {
+        guard pid > 0 else { return }
+        cancelExitWatch(for: pid)
+        if app?.isTerminated == true || (Darwin.kill(pid, 0) != 0 && errno == ESRCH) {
+            scheduleImmediateQuitRefresh()
+            return
+        }
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.cancelExitWatch(for: pid)
+                self.scheduleImmediateQuitRefresh()
+                // Brief follow-up only if NSWorkspace.runningApplications lags behind kernel NOTE_EXIT.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.isScreensAsleep else { return }
+                        let currentSig = DockModelReader.shared.liveRegularAppsSignature()
+                        guard currentSig != self.lastRunningAppsSignature else { return }
+                        self.scheduleImmediateQuitRefresh()
+                    }
+                }
+            }
+        }
+        let timeout = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.cancelExitWatch(for: pid)
+            }
+        }
+        exitWatchSourcesByPID[pid] = source
+        exitWatchTimeoutsByPID[pid] = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: timeout)
+        source.resume()
+    }
+
+    private func cancelExitWatch(for pid: pid_t) {
+        exitWatchTimeoutsByPID.removeValue(forKey: pid)?.cancel()
+        if let src = exitWatchSourcesByPID.removeValue(forKey: pid) {
+            src.cancel()
+        }
+    }
+
+    @MainActor
     @objc private func handleWorkspaceEvent(_ note: Notification?) {
+        var didTerminateNow = false
         if let note,
            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
            (note.name == NSWorkspace.didLaunchApplicationNotification
@@ -338,6 +423,10 @@ final class MultiScreenController {
             let isTerminated = (note.name == NSWorkspace.didTerminateApplicationNotification) || app.isTerminated
             let isFinished = (note.name == NSWorkspace.didLaunchApplicationNotification) || app.isFinishedLaunching
             let isActive = (note.name == NSWorkspace.didActivateApplicationNotification) || app.isActive
+            if isTerminated {
+                didTerminateNow = true
+                cancelExitWatch(for: app.processIdentifier)
+            }
             DockLaunchBounceCoordinator.shared.handleWorkspaceAppEvent(
                 pid: app.processIdentifier,
                 bundleID: app.bundleIdentifier,
@@ -349,6 +438,10 @@ final class MultiScreenController {
             )
         }
         workspaceDebounceWorkItem?.cancel()
+        if didTerminateNow {
+            scheduleImmediateQuitRefresh()
+            return
+        }
         let work = DispatchWorkItem { [weak self] in
             DockBadgeReader.shared.refreshIfNeeded()
             self?.refreshAll(forceLayout: false)
